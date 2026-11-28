@@ -14,7 +14,10 @@ import { countWords, headings, imgAttrs, setBaseDir, slug } from './util';
 
 const $ = (id: string) => document.getElementById(id)!;
 const isImage = (name: string) => /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|heic|tiff)$/i.test(name);
-const dirOf = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')));
+const dirOf = (path: string) => {
+  const slash = path.lastIndexOf('/');
+  return path.slice(0, /^[a-z]:/i.test(path) ? Math.max(slash, path.lastIndexOf('\\')) : slash);
+};
 
 let toastTimer = 0;
 function toast(text: string, onClick?: () => void) {

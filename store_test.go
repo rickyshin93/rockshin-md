@@ -31,6 +31,10 @@ func TestStoreOpenSave(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "a.md")
 	write(t, path, "one")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s := newStore(filepath.Join(dir, "drafts"))
 	doc, err := s.Open(path)
 	if err != nil || doc.Name != "a.md" || doc.Edited {
@@ -49,8 +53,12 @@ func TestStoreOpenSave(t *testing.T) {
 	if doc, err = s.Save(doc.ID, false); err != nil || doc.Edited || read(t, path) != "two" {
 		t.Fatalf("save: %+v %v %q", doc, err, read(t, path))
 	}
-	if info, _ := os.Stat(path); info.Mode().Perm() != 0o600 {
-		t.Fatalf("permissions became %v", info.Mode().Perm())
+	after, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Mode().Perm() != before.Mode().Perm() {
+		t.Fatalf("permissions changed from %v to %v", before.Mode().Perm(), after.Mode().Perm())
 	}
 	if left, _ := filepath.Glob(filepath.Join(dir, ".*tmp")); len(left) != 0 {
 		t.Fatalf("temporary files left: %v", left)
