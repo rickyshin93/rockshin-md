@@ -1,0 +1,253 @@
+import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
+import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
+import { forceParsing, syntaxHighlighting, syntaxTree } from '@codemirror/language';
+import { languages } from '@codemirror/language-data';
+import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
+import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
+import { type Command, Decoration, type DecorationSet, dropCursor, EditorView, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view';
+import type { SyntaxNode } from '@lezer/common';
+import { classHighlighter, tagHighlighter, tags } from '@lezer/highlight';
+import { blocks, focusTable, isRefresh } from './blocks';
+import { preview } from './preview';
+import { settings } from './settings';
+import { extraSyntax } from './syntax';
+import { theme } from './theme';
+
+const live = [blocks, preview], mode = new Compartment();
+
+/** Shows the Markdown source as it is, or back in place. */
+export function toggleSource(view: EditorView) {
+  view.dispatch({ effects: mode.reconfigure(mode.get(view.state) === live ? [] : live) });
+  syncMode(view);
+}
+/** Styles the editor for the mode of the document it shows, which each document has for itself. */
+export const syncMode = (view: EditorView) => view.dom.classList.toggle('cm-source', mode.get(view.state) !== live);
+
+/**
+ * CodeMirror parses a little past the viewport and stops. The rest is
+ * parsed here in slices between the user's keystrokes, so that blocks far
+ * down are rendered, and the scrollbar is right, before they are reached.
+ */
+const parseAll = ViewPlugin.fromClass(class {
+  timer = 0;
+  constructor(readonly view: EditorView) { this.schedule(); }
+  update() { this.schedule(); }
+  schedule() {
+    const { state } = this.view;
+    if (this.timer || syntaxTree(state).length >= state.doc.length) return;
+    this.timer = setTimeout(() => {
+      this.timer = 0;
+      forceParsing(this.view, this.view.state.doc.length, 12);
+      this.schedule();
+    }, 40);
+  }
+  destroy() { clearTimeout(this.timer); }
+});
+
+/**
+ * Moves the cursor into the rendered block below or above its line, which
+ * the arrow keys would otherwise step over: a table takes the keyboard,
+ * any other block shows its source.
+ */
+const intoBlock = (down: boolean): Command => (view) => {
+  const { state } = view, sel = state.selection.main, set = state.field(blocks, false)?.decos;
+  if (!set || !sel.empty) return false;
+  const line = state.doc.lineAt(sel.head), moved = view.moveVertically(sel, down).head;
+  const pos = down ? line.to + 1 : line.from - 1;
+  if ((moved >= line.from && moved <= line.to) || pos < 0 || pos > state.doc.length) return false;
+  let hit: [number, number] | undefined;
+  set.between(pos, pos, (from, to) => { if (from < to) hit = [from, to]; });
+  if (!hit) return false;
+  const [from, to] = hit;
+  const table = [...view.contentDOM.querySelectorAll<HTMLElement>('.cm-block-table')].find((el) => view.posAtDOM(el) === from);
+  if (table) focusTable(table, !down);
+  else view.dispatch({ selection: { anchor: down ? from : to }, scrollIntoView: true });
+  return true;
+};
+
+const wrap = (mark: string): Command => (view) => {
+  const { doc } = view.state, n = mark.length;
+  view.dispatch(view.state.changeByRange(({ from, to }) =>
+    doc.sliceString(from - n, from) === mark && doc.sliceString(to, to + n) === mark
+      ? { changes: [{ from: from - n, to: from }, { from: to, to: to + n }], range: EditorSelection.range(from - n, to - n) }
+      : { changes: [{ from, insert: mark }, { from: to, insert: mark }], range: EditorSelection.range(from + n, to + n) }));
+  return true;
+};
+
+// Makes the cursor's line a heading of a level, or plain text again: level 0, or the level it has.
+const heading = (level: number): Command => (view) => {
+  const line = view.state.doc.lineAt(view.state.selection.main.head);
+  const old = /^#{1,6}[ \t]+|^/.exec(line.text)![0], prefix = !level || old.trim().length === level ? '' : '#'.repeat(level) + ' ';
+  view.dispatch({ changes: { from: line.from, to: line.from + old.length, insert: prefix } });
+  return true;
+};
+
+// Gives the selected lines a quote or list marker in place of the one they have, or takes it away if they all have it.
+const marker = /^(\s*)(> ?|[-*+] \[[ xX]\] |[-*+] |\d+[.)] )?/;
+const mark = (kind: RegExp, make: (i: number) => string): Command => (view) => {
+  const { doc, selection } = view.state, lines = [];
+  for (let pos = selection.main.from; pos <= selection.main.to;) {
+    const line = doc.lineAt(pos);
+    lines.push(line);
+    pos = line.to + 1;
+  }
+  const all = lines.every((l) => kind.test(l.text));
+  view.dispatch({ changes: lines.map((l, i) => {
+    const m = marker.exec(l.text)!, from = l.from + m[1].length;
+    return { from, to: from + (m[2]?.length ?? 0), insert: all ? '' : make(i) };
+  }) });
+  return true;
+};
+
+// Puts a block on lines of its own at the cursor, which goes `caret` characters into it.
+const block = (text: string, caret = text.length): Command => (view) => {
+  const { doc, selection } = view.state, line = doc.lineAt(selection.main.head), empty = !line.text.trim();
+  const filled = (n: number) => n >= 1 && n <= doc.lines && !!doc.line(n).text.trim();
+  const before = empty ? (filled(line.number - 1) ? '\n' : '') : '\n\n', from = empty ? line.from : line.to;
+  view.dispatch({
+    changes: { from, to: line.to, insert: before + text + (filled(line.number + 1) ? '\n' : '') },
+    selection: { anchor: from + before.length + caret }, scrollIntoView: true,
+  });
+  return true;
+};
+
+const insertLink: Command = (view) => {
+  const { from, to } = view.state.selection.main;
+  view.dispatch({ changes: [{ from, insert: '[' }, { from: to, insert: '](url)' }], selection: { anchor: to + 3, head: to + 6 } });
+  return true;
+};
+
+/** What the menus and the keyboard do to the text. */
+export const commands: Record<string, Command> = {
+  bold: wrap('**'), italic: wrap('*'), strike: wrap('~~'), code: wrap('`'), link: insertLink,
+  ...Object.fromEntries([1, 2, 3, 4, 5, 6].map((level) => [`h${level}`, heading(level)])),
+  paragraph: heading(0),
+  quote: mark(/^\s*> ?/, () => '> '),
+  ul: mark(/^\s*[-*+] (?!\[[ xX]\] )/, () => '- '),
+  ol: mark(/^\s*\d+[.)] /, (i) => `${i + 1}. `),
+  task: mark(/^\s*[-*+] \[[ xX]\] /, () => '- [ ] '),
+  // The cursor ends below the table, which is then shown as one, ready to be filled in.
+  table: block('| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n'),
+  codeblock: block('```\n\n```', 3),
+  mathblock: block('$$\n\n$$', 3),
+  hr: block('---\n'),
+  toc: block('[toc]\n'),
+  find: openSearchPanel,
+};
+
+// In focus mode, the lines of the paragraph or list item the cursor is in; the rest is dimmed.
+function activeLines(view: EditorView): DecorationSet {
+  view.dom.classList.toggle('cm-focus-mode', settings.focus);
+  if (!settings.focus) return Decoration.none;
+  const { state } = view, head = state.selection.main.head, line = state.doc.lineAt(head);
+  let n: SyntaxNode | null = syntaxTree(state).resolveInner(head, -1);
+  while (n?.parent && n.parent.name !== 'Document' && n.name !== 'ListItem') n = n.parent;
+  const from = n?.parent ? Math.min(n.from, line.from) : line.from, to = n?.parent ? Math.max(n.to, line.to) : line.to;
+  const out = [];
+  for (const range of view.visibleRanges) {
+    for (let pos = Math.max(from, range.from); pos <= Math.min(to, range.to);) {
+      const l = state.doc.lineAt(pos);
+      out.push(active.range(l.from));
+      pos = l.to + 1;
+    }
+  }
+  return Decoration.set(out);
+}
+const active = Decoration.line({ class: 'cm-active' });
+const focusMode = ViewPlugin.fromClass(class {
+  decorations: DecorationSet;
+  constructor(view: EditorView) { this.decorations = activeLines(view); }
+  update(u: ViewUpdate) {
+    if (u.docChanged || u.selectionSet || u.viewportChanged || u.transactions.some((tr) => isRefresh(tr.effects))) this.decorations = activeLines(u.view);
+  }
+}, { decorations: (v) => v.decorations });
+
+// The search panel in Chinese.
+const phrases = EditorState.phrases.of({
+  Find: '查找', Replace: '替换为', next: '下一个', previous: '上一个', all: '全选', 'match case': '区分大小写', regexp: '正则',
+  'by word': '全词', replace: '替换', 'replace all': '全部替换', close: '关闭', 'current match': '当前匹配',
+  'replaced $ matches': '已替换 $ 处', 'replaced match on line $': '已替换第 $ 行的匹配', 'on line': '位于行',
+});
+
+/** Returns the target of the link at a position, if there is one. */
+function linkAt(state: EditorState, pos: number): string | undefined {
+  for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
+    const url = n.name === 'URL' ? n : n.name === 'Link' || n.name === 'Autolink' ? n.getChild('URL') : null;
+    if (url) return state.sliceDoc(url.from, url.to);
+  }
+}
+
+export interface EditorOptions {
+  onChange(): void;
+  onSelect(): void;
+  onImages(files: File[]): void;
+  onLink(url: string): void;
+}
+
+/**
+ * Makes the one editor of a window, and the states it shows: one per
+ * document, each with its own text, history and selection.
+ */
+export function createEditor(parent: HTMLElement, opts: EditorOptions) {
+  const extensions = [
+      history(), dropCursor(), search({ top: true }), EditorView.lineWrapping,
+      placeholder('开始写作…'),
+      EditorView.contentAttributes.of(() => ({ spellcheck: String(settings.spellcheck), autocorrect: 'off', autocapitalize: 'off' })),
+      phrases, focusMode,
+      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: extraSyntax }),
+      parseAll,
+      syntaxHighlighting(classHighlighter),
+      syntaxHighlighting(tagHighlighter([{ tag: [tags.processingInstruction, tags.contentSeparator], class: 'tok-mark' }])),
+      mode.of(live),
+      theme,
+      keymap.of([
+        // The menus have these keys on macOS; elsewhere a window may have no menu bar.
+        { key: 'Mod-b', run: commands.bold }, { key: 'Mod-i', run: commands.italic }, { key: 'Mod-e', run: commands.code },
+        { key: 'Mod-Shift-x', run: commands.strike }, { key: 'Mod-k', run: commands.link }, { key: 'Mod-0', run: commands.paragraph },
+        ...[1, 2, 3, 4, 5, 6].map((level) => ({ key: `Mod-${level}`, run: commands[`h${level}`] })),
+        { key: 'ArrowDown', run: intoBlock(true) }, { key: 'ArrowUp', run: intoBlock(false) },
+        ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
+      ]),
+      EditorView.updateListener.of((u) => {
+        if (u.docChanged) opts.onChange();
+        if (u.selectionSet || u.docChanged) opts.onSelect();
+        // Typewriter mode keeps the line being written in the middle of the window.
+        if (settings.typewriter && (u.docChanged || u.selectionSet) && u.view.hasFocus) {
+          const { view } = u;
+          requestAnimationFrame(() => view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { y: 'center' }) }));
+        }
+      }),
+      EditorView.domEventHandlers({
+        paste(e) {
+          const images = [...e.clipboardData?.files ?? []].filter((f) => f.type.startsWith('image/'));
+          if (!images.length || e.clipboardData!.getData('text/plain')) return false;
+          e.preventDefault();
+          opts.onImages(images);
+          return true;
+        },
+        // Dropped files arrive with their paths through onFileDrop; the editor would insert their text.
+        drop: (e) => { if (!e.dataTransfer?.files.length) return false; e.preventDefault(); return true; },
+        mousedown(e, view) {
+          if (!e.metaKey && !e.ctrlKey) return false;
+          const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }), url = pos == null ? undefined : linkAt(view.state, pos);
+          if (!url) return false;
+          e.preventDefault();
+          opts.onLink(url);
+          return true;
+        },
+      }),
+  ];
+  const newState = (text: string) => EditorState.create({
+    doc: text,
+    // A file with Windows line ends keeps them.
+    extensions: [text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [], extensions],
+  });
+  const view = new EditorView({ parent, state: newState('') });
+  // The width of a character of a list's prefix, which hanging indents are counted in.
+  const probe = Object.assign(document.createElement('span'), { className: 'cm-indent', textContent: '0'.repeat(20) });
+  probe.style.cssText = 'position:absolute;visibility:hidden';
+  view.dom.append(probe);
+  view.dom.style.setProperty('--ch', `${probe.getBoundingClientRect().width / 20}px`);
+  probe.remove();
+  return { view, newState };
+}

@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"unicode"
+
+	"github.com/egoist/mygo"
+)
+
+const maxImage = 64 << 20
+
+var imageExts = map[string]bool{
+	".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+	".svg": true, ".avif": true, ".bmp": true, ".ico": true, ".heic": true, ".tiff": true,
+}
+
+func isImage(path string) bool { return imageExts[strings.ToLower(filepath.Ext(path))] }
+
+// serveImage serves img://localhost/<absolute path>: the local images a
+// document refers to, and nothing but images.
+func serveImage(w http.ResponseWriter, r *http.Request) {
+	if !isImage(r.URL.Path) {
+		http.Error(w, "not an image", http.StatusForbidden)
+		return
+	}
+	path := filepath.FromSlash(r.URL.Path)
+	if drivePath := strings.TrimPrefix(r.URL.Path, "/"); filepath.VolumeName(drivePath) != "" {
+		path = filepath.FromSlash(drivePath)
+	}
+	http.ServeFile(w, r, path)
+}
+
+// storeImage writes an image into dir/sub under a name made of its own
+// and its content's hash, so the same image is stored once, and returns
+// the path a document in dir refers to it by.
+func storeImage(dir, sub, name string, data []byte) (string, error) {
+	ext := strings.ToLower(filepath.Ext(name))
+	if !imageExts[ext] {
+		return "", errors.New("不支持的图片格式：" + name)
+	}
+	base := strings.Map(func(r rune) rune {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
+			return r
+		}
+		return '-'
+	}, strings.TrimSuffix(filepath.Base(name), filepath.Ext(name)))
+	if base = strings.Trim(base, "-"); base == "" {
+		base = "image"
+	}
+	sum := sha256.Sum256(data)
+	file := base + "-" + hex.EncodeToString(sum[:4]) + ext
+	if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
+		return "", err
+	}
+	path := filepath.Join(dir, sub, file)
+	if _, err := os.Stat(path); err != nil {
+		if err := os.WriteFile(path, data, 0o644); err != nil {
+			return "", err
+		}
+	}
+	return filepath.ToSlash(filepath.Join(sub, file)), nil
+}
+
+// dir is the folder of a document, which its images are stored under.
+func (h *Host) dir(id int) (string, error) {
+	if d, ok := h.store.Get(id); ok && d.Path != "" {
+		return filepath.Dir(d.Path), nil
+	}
+	return "", errors.New("请先保存文稿，图片会存到文稿旁的 assets 文件夹。")
+}
+
+// SaveImage stores a pasted image next to a document and returns its path
+// relative to the document.
+func (h *Host) SaveImage(id int, name string, data []byte) (string, error) {
+	dir, err := h.dir(id)
+	if err != nil {
+		return "", err
+	}
+	return storeImage(dir, h.GetSettings().ImageDir, name, data)
+}
+
+// ImportImage makes an image file usable by a document: one already under
+// the document's folder is referred to in place, any other is copied into
+// assets.
+func (h *Host) ImportImage(id int, path string) (string, error) {
+	dir, err := h.dir(id)
+	if err != nil {
+		return "", err
+	}
+	return importImage(dir, h.GetSettings().ImageDir, path)
+}
+
+func importImage(dir, sub, path string) (string, error) {
+	if !isImage(path) {
+		return "", errors.New("不支持的图片格式：" + filepath.Base(path))
+	}
+	if rel, err := filepath.Rel(dir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel), nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return "", err
+	}
+	if info.Size() > maxImage {
+		return "", errors.New("图片超过 64 MB。")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	return storeImage(dir, sub, filepath.Base(path), data)
+}
+
+// PickImages asks for image files to insert into a document.
+func (h *Host) PickImages(ctx context.Context) ([]string, error) {
+	return mygo.Dialog.Open(mygo.OpenDialogOptions{
+		Parent: mygo.CallerWindow(ctx), Multiple: true,
+		Filters: []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+	})
+}
+
+// local returns the file of an image a document refers to by a path, "" for one on the web.
+func (h *Host) local(id int, src string) string {
+	if strings.Contains(src, "://") || strings.HasPrefix(src, "data:") {
+		return ""
+	}
+	if !filepath.IsAbs(src) {
+		dir, err := h.dir(id)
+		if err != nil {
+			return ""
+		}
+		src = filepath.Join(dir, src)
+	}
+	return src
+}
+
+// CopyImage puts an image file of a document on the clipboard.
+func (h *Host) CopyImage(id int, src string) error {
+	f, err := os.Open(h.local(id, src))
+	if err != nil {
+		return errors.New("只能复制本地图片。")
+	}
+	defer f.Close()
+	img, _, err := image.Decode(f)
+	if err != nil {
+		return errors.New("这种图片格式无法复制。")
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		return err
+	}
+	return mygo.Clipboard.WriteImage(buf.Bytes())
+}
+
+// CopyText puts text on the clipboard.
+func (h *Host) CopyText(text string) { mygo.Clipboard.WriteText(text) }
+
+// RevealImage shows an image file of a document in Finder.
+func (h *Host) RevealImage(id int, src string) {
+	if path := h.local(id, src); path != "" {
+		mygo.Shell.ShowItemInFolder(path)
+	}
+}
+
+// unreferenced returns the images in dir/sub that no document in dir or
+// below mentions by name: neither a file there, nor the text of an open one.
+func unreferenced(dir, sub string, open []string) []string {
+	items, _ := os.ReadDir(filepath.Join(dir, sub))
+	texts := open
+	walkDocs(dir, func(path, _ string) bool {
+		if b, err := os.ReadFile(path); err == nil {
+			texts = append(texts, string(b))
+		}
+		return len(texts) < maxFiles
+	})
+	var out []string
+	for _, item := range items {
+		name := item.Name()
+		if item.IsDir() || !isImage(name) {
+			continue
+		}
+		escaped := strings.ReplaceAll(url.PathEscape(name), "+", "%20")
+		if !slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, name) || strings.Contains(t, escaped) }) {
+			out = append(out, filepath.Join(dir, sub, name))
+		}
+	}
+	return out
+}
+
+// CleanImages moves to the Trash the images of a document's images
+// folder that no document beside it uses any more, and returns how many.
+// With only, the path of one image as the document wrote it, that image
+// alone goes, without asking: the user just deleted it from the document.
+func (h *Host) CleanImages(ctx context.Context, id int, only string) (int, error) {
+	dir, err := h.dir(id)
+	if err != nil {
+		return 0, err
+	}
+	var open []string
+	for _, other := range h.store.Under(dir) {
+		if text, err := h.store.Text(other); err == nil {
+			open = append(open, text)
+		}
+	}
+	sub := h.GetSettings().ImageDir
+	files := unreferenced(dir, sub, open)
+	if only != "" {
+		files = slices.DeleteFunc(files, func(f string) bool { return f != filepath.Join(dir, filepath.FromSlash(only)) })
+	} else if len(files) > 0 {
+		res, _ := mygo.Dialog.Message(mygo.MessageOptions{
+			Parent: mygo.CallerWindow(ctx), Type: mygo.MessageWarning,
+			Message: fmt.Sprintf("「%s」里有 %d 张图片没有被这个文件夹里的文稿用到。", sub, len(files)),
+			Detail:  "它们会被移到废纸篓。",
+			Buttons: []string{"移到废纸篓", "取消"}, CancelButton: 1, DestructiveButtons: []int{0},
+		})
+		if res.Button != 0 {
+			return 0, nil
+		}
+	}
+	for _, f := range files {
+		if err := mygo.Shell.TrashItem(f); err != nil {
+			return 0, err
+		}
+	}
+	return len(files), nil
+}
+
+// Entry is a folder or a document in the file tree.
+type Entry struct {
+	Name string `json:"name"`
+	Path string `json:"path"`
+	Dir  bool   `json:"dir"`
+}
+
+var docExts = map[string]bool{".md": true, ".markdown": true, ".txt": true}
+
+const maxEntries = 2000
+
+// listDir lists the folders and documents of a folder, folders first,
+// without what is hidden.
+func listDir(dir string) ([]Entry, error) {
+	items, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	out := []Entry{}
+	for _, item := range items {
+		name := item.Name()
+		if strings.HasPrefix(name, ".") {
+			continue
+		}
+		path, isDir := filepath.Join(dir, name), item.IsDir()
+		if item.Type()&os.ModeSymlink != 0 {
+			info, err := os.Stat(path)
+			isDir = err == nil && info.IsDir()
+		}
+		if isDir || docExts[strings.ToLower(filepath.Ext(name))] {
+			out = append(out, Entry{Name: name, Path: path, Dir: isDir})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Dir != out[j].Dir {
+			return out[i].Dir
+		}
+		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
+	})
+	return out[:min(len(out), maxEntries)], nil
+}
+
+// ListDir lists a folder for the file tree.
+func (h *Host) ListDir(dir string) ([]Entry, error) { return listDir(dir) }
+
+// ChooseFolder asks for the folder the file tree shows, "" when canceled.
+func (h *Host) ChooseFolder(ctx context.Context) (string, error) {
+	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: mygo.CallerWindow(ctx), Directory: true})
+	if err != nil || len(paths) == 0 {
+		return "", err
+	}
+	return paths[0], nil
+}
+
+// ExportPDF asks where to save the page as a PDF, named after a document,
+// and writes it there; the page shows its print layout by then. It
+// returns the file, or "" when the user canceled.
+func (h *Host) ExportPDF(ctx context.Context, id int) (string, error) {
+	win := mygo.CallerWindow(ctx)
+	name := "未命名.pdf"
+	if d, ok := h.store.Get(id); ok {
+		name = strings.TrimSuffix(d.Name, filepath.Ext(d.Name)) + ".pdf"
+		if d.Path != "" {
+			name = filepath.Join(filepath.Dir(d.Path), name)
+		}
+	}
+	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
+		Parent: win, DefaultPath: name,
+		Filters: []mygo.FileFilter{{Name: "PDF", Extensions: []string{"pdf"}}},
+	})
+	if err != nil || path == "" {
+		return "", err
+	}
+	return path, writePDF(win, path)
+}
+
+func writePDF(win *mygo.Window, path string) error {
+	pdf, err := win.Page().PrintToPDF(mygo.PDFOptions{
+		PageSize: mygo.PageA4, Background: true,
+		Margins: &mygo.Margins{Top: 0.7, Right: 0.75, Bottom: 0.7, Left: 0.75},
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, pdf, 0o644)
+}
+
+// Print shows the print dialog of the window's page.
+func (h *Host) Print(ctx context.Context) { mygo.CallerWindow(ctx).Page().Print() }
+
+// Reveal shows a file in Finder.
+func (h *Host) Reveal(path string) { mygo.Shell.ShowItemInFolder(path) }
+
+// OpenLink opens a web or mail link in the system's app for it.
+func (h *Host) OpenLink(url string) error {
+	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "mailto:") {
+		return errors.New("只能打开 http、https 和 mailto 链接。")
+	}
+	return mygo.Shell.OpenExternal(url)
+}

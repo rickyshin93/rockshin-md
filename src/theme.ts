@@ -1,0 +1,88 @@
+import { EditorView } from '@codemirror/view';
+
+// The editor's styles live here rather than in style.css: a theme outranks CodeMirror's base styles.
+export const theme = EditorView.theme({
+  '&': { height: '100%', fontSize: 'var(--fs)', color: 'var(--fg)', backgroundColor: 'transparent' },
+  '&.cm-focused': { outline: 'none' },
+  '.cm-scroller': { fontFamily: 'var(--sans)', lineHeight: '1.75', overflowX: 'hidden' },
+  '.cm-content': { maxWidth: 'var(--measure)', margin: '0 auto', padding: '20px 56px 45vh', caretColor: 'var(--accent)' },
+  '.cm-line': {
+    padding: '0 0 0 calc(var(--pad, 0px) + var(--hang, 0) * var(--ch, 8px))',
+    textIndent: 'calc(var(--hang, 0) * var(--ch, 8px) * -1)',
+  },
+  '.cm-line *': { textIndent: '0' },
+  '.cm-placeholder': { color: 'var(--faint)' },
+  '&.cm-focus-mode .cm-line, &.cm-focus-mode .cm-block': { transition: 'opacity .15s' },
+  '&.cm-focus-mode .cm-line:not(.cm-active), &.cm-focus-mode .cm-block': { opacity: '.3' },
+  '&.cm-source .cm-scroller': { fontFamily: 'var(--mono)', fontSize: '14px', lineHeight: '1.65' },
+
+  '.cm-h': { fontWeight: '650', lineHeight: '1.3', letterSpacing: '-0.01em' },
+  '.cm-h1': { fontSize: '2em', paddingTop: '.5em', paddingBottom: '.25em' },
+  '.cm-h2': { fontSize: '1.5em', paddingTop: '.6em', paddingBottom: '.2em' },
+  '.cm-h3': { fontSize: '1.25em', paddingTop: '.5em', paddingBottom: '.1em' },
+  '.cm-h4': { fontSize: '1.1em', paddingTop: '.4em' },
+  '.cm-h5': { fontSize: '1em', paddingTop: '.3em' },
+  '.cm-h6': { fontSize: '.9em', paddingTop: '.3em', color: 'var(--muted)' },
+
+  '.cm-em': { fontStyle: 'italic' },
+  '.cm-strong': { fontWeight: '650' },
+  '.cm-strike': { textDecoration: 'line-through', color: 'var(--muted)' },
+  '.cm-code': { fontFamily: 'var(--mono)', fontSize: '.875em', background: 'var(--code-bg)', padding: '.15em .35em', borderRadius: '4px' },
+  '.cm-link': { color: 'var(--accent)', textDecoration: 'underline', textDecorationColor: 'color-mix(in oklab, var(--accent) 35%, transparent)', textUnderlineOffset: '3px' },
+  '.cm-img': { maxWidth: '100%', height: 'auto', verticalAlign: 'middle', borderRadius: '4px', cursor: 'default' },
+  '.cm-img-broken': { minWidth: '24px', minHeight: '24px', outline: '1px dashed var(--faint)', color: 'var(--muted)', fontSize: '.8em' },
+
+  '.cm-quote': { '--pad': '18px', color: 'var(--muted)', boxShadow: 'inset 3px 0 0 var(--line)' },
+  '.cm-indent': { fontFamily: 'var(--mono)', fontSize: '14px', color: 'var(--muted)' },
+  // Drawn, not a glyph: fonts disagree on the size of a bullet.
+  '.cm-bullet': { color: 'var(--muted)', display: 'inline-block', width: '1ch', height: '1em', verticalAlign: '-.12em', background: 'radial-gradient(circle, currentColor 2.2px, transparent 2.8px)' },
+  '.cm-list-number': { fontVariantNumeric: 'tabular-nums' },
+  '.cm-task': {
+    display: 'inline-block', width: '15px', height: '15px', boxSizing: 'border-box', verticalAlign: '-2px', marginRight: '2px',
+    border: '1.5px solid var(--faint)', borderRadius: '4px', cursor: 'pointer',
+  },
+  '.cm-task-done': {
+    borderColor: 'var(--accent)',
+    background: 'var(--accent) url("data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 12 12\'%3E%3Cpath d=\'M2.5 6.2l2.4 2.4 4.6-5\' fill=\'none\' stroke=\'white\' stroke-width=\'1.7\' stroke-linecap=\'round\' stroke-linejoin=\'round\'/%3E%3C/svg%3E") center / 12px no-repeat',
+  },
+  '.cm-hr': { display: 'inline-block', width: '100%', verticalAlign: 'middle', borderTop: '1px solid var(--line)' },
+
+  '.cm-cb': { '--pad': '16px', paddingRight: '16px', background: 'var(--code-bg)', fontFamily: 'var(--mono)', fontSize: '13.5px', lineHeight: '1.65' },
+  '.cm-cb-open': { borderRadius: '6px 6px 0 0' },
+  '.cm-cb-close': { borderRadius: '0 0 6px 6px' },
+  '.cm-cb-open.cm-cb-close': { borderRadius: '6px' },
+  '.cm-fence': { fontSize: '11px', color: 'var(--muted)' },
+  '.cm-lang': { textTransform: 'uppercase', letterSpacing: '.06em' },
+  '.cm-src': { fontFamily: 'var(--mono)', fontSize: '13.5px', lineHeight: '1.65', color: 'var(--muted)' },
+
+  '.cm-block': { padding: '6px 0', contain: 'layout paint', cursor: 'default' },
+  '.cm-block-html': { overflowX: 'auto' },
+  '.cm-block-toc': { padding: '8px 0', color: 'var(--muted)', fontSize: '.94em' },
+  '.cm-block-toc a': { display: 'block', padding: '1px 0', color: 'var(--accent)', cursor: 'pointer', lineHeight: '1.7' },
+  '.cm-block-toc a:hover': { textDecoration: 'underline', textUnderlineOffset: '3px' },
+  '.cm-block-math': { textAlign: 'center', padding: '10px 0', overflowX: 'auto' },
+  '.cm-math-src, .cm-fn-src': { fontFamily: 'var(--mono)', fontSize: '.875em', color: 'var(--muted)' },
+  '.cm-fn': { fontSize: '.75em', verticalAlign: 'super', lineHeight: '0', color: 'var(--accent)', padding: '0 1px' },
+  '.cm-block-table': { contain: 'none', position: 'relative', overflowX: 'visible' },
+  '.cm-block-table th, .cm-block-table td': { outline: 'none', minWidth: '3em', cursor: 'text' },
+  '.cm-block-table :is(th, td):focus': { boxShadow: 'inset 0 0 0 2px var(--accent)' },
+  '.cm-table-tools': {
+    display: 'none', position: 'absolute', top: '-18px', left: '0', zIndex: '1', gap: '2px', padding: '2px',
+    fontSize: '11px', lineHeight: '1.4', color: 'var(--muted)', background: 'var(--bg)',
+    border: '1px solid var(--line)', borderRadius: '6px', userSelect: 'none', WebkitUserSelect: 'none',
+  },
+  '.cm-block-table:focus-within .cm-table-tools': { display: 'flex' },
+  '.cm-table-tools span': { padding: '1px 6px', borderRadius: '4px', cursor: 'default' },
+  '.cm-table-tools span:hover': { background: 'var(--code-bg)', color: 'var(--fg)' },
+  '.cm-block-mermaid': { textAlign: 'center' },
+  '.cm-block-mermaid svg': { maxWidth: '100%', height: 'auto' },
+  '.cm-block-error': { margin: '4px 0 0', font: '12px/1.5 var(--mono)', color: 'var(--danger)', whiteSpace: 'pre-wrap', textAlign: 'left' },
+
+  '.cm-panels': { background: 'var(--bg)', color: 'var(--fg)', borderBottom: '1px solid var(--line)' },
+  '.cm-panel.cm-search': { padding: '6px 12px', fontFamily: 'var(--sans)', fontSize: '12px' },
+  '.cm-panel.cm-search label': { display: 'inline-flex', alignItems: 'center', gap: '3px', color: 'var(--muted)' },
+  '.cm-textfield': { border: '1px solid var(--line)', borderRadius: '5px', background: 'transparent', color: 'inherit', padding: '3px 6px' },
+  '.cm-button': { border: '1px solid var(--line)', borderRadius: '5px', background: 'transparent', backgroundImage: 'none', color: 'inherit', padding: '3px 8px' },
+  '.cm-searchMatch': { background: 'color-mix(in oklab, #f5c518 35%, transparent)' },
+  '.cm-searchMatch-selected': { background: 'color-mix(in oklab, #f5c518 70%, transparent)' },
+});

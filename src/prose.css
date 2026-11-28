@@ -1,0 +1,46 @@
+/* Rendered Markdown and code: in the editor's widgets, in print, and in exported HTML. */
+/* Code, in the editor and in print. */
+.tok-keyword, .tok-operatorKeyword, .tok-atom, .tok-bool { color: var(--tk-keyword); }
+.tok-string, .tok-string2, .tok-inserted { color: var(--tk-string); }
+.tok-number, .tok-literal, .tok-labelName, .tok-url { color: var(--tk-number); }
+.tok-comment, .tok-meta, .tok-mark { color: var(--tk-comment); }
+.tok-comment { font-style: italic; }
+.tok-typeName, .tok-className, .tok-namespace { color: var(--tk-type); }
+.tok-definition, .tok-macroName { color: var(--tk-def); }
+.tok-propertyName { color: var(--tk-prop); }
+.tok-deleted, .tok-invalid { color: var(--danger); }
+.cm-source .tok-heading { font-weight: 650; }
+.cm-source .tok-strong { font-weight: 650; }
+.cm-source .tok-emphasis { font-style: italic; }
+
+/* Rendered Markdown: tables and HTML in the editor, and the printed document. */
+.prose, .cm-block-html, .cm-block-table { line-height: 1.7; overflow-wrap: break-word; }
+:is(.prose, .cm-block-html, .cm-block-table) :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .5em; font-weight: 650; line-height: 1.3; break-after: avoid; }
+:is(.prose, .cm-block-html, .cm-block-table) h1 { font-size: 2em; } :is(.prose, .cm-block-html, .cm-block-table) h2 { font-size: 1.5em; } :is(.prose, .cm-block-html, .cm-block-table) h3 { font-size: 1.25em; }
+:is(.prose, .cm-block-html, .cm-block-table) h4 { font-size: 1.1em; } :is(.prose, .cm-block-html, .cm-block-table) h6 { font-size: .9em; color: var(--muted); }
+:is(.prose, .cm-block-html, .cm-block-table) :is(p, ul, ol, pre, table, blockquote, .mermaid) { margin: 0 0 .9em; }
+:is(.prose, .cm-block-html, .cm-block-table) > :first-child { margin-top: 0; }
+:is(.prose, .cm-block-html, .cm-block-table) > :last-child { margin-bottom: 0; }
+:is(.prose, .cm-block-html, .cm-block-table) :is(ul, ol) { padding-left: 1.6em; }
+:is(.prose, .cm-block-html, .cm-block-table) li > :is(ul, ol) { margin-bottom: 0; }
+:is(.prose, .cm-block-html, .cm-block-table) a { color: var(--accent); text-underline-offset: 3px; }
+:is(.prose, .cm-block-html, .cm-block-table) img { max-width: 100%; height: auto; }
+:is(.prose, .cm-block-html, .cm-block-table) hr { border: 0; border-top: 1px solid var(--line); margin: 1.6em 0; }
+:is(.prose, .cm-block-html, .cm-block-table) blockquote { padding: 0 0 0 16px; border-left: 3px solid var(--line); color: var(--muted); }
+:is(.prose, .cm-block-html, .cm-block-table) code { font-family: var(--mono); font-size: .875em; background: var(--code-bg); padding: .15em .35em; border-radius: 4px; }
+:is(.prose, .cm-block-html, .cm-block-table) pre { padding: 12px 16px; border-radius: 6px; background: var(--code-bg); font-size: 13px; line-height: 1.6; overflow-x: auto; }
+:is(.prose, .cm-block-html, .cm-block-table) pre code { padding: 0; background: none; font-size: inherit; }
+:is(.prose, .cm-block-html, .cm-block-table) table { border-collapse: collapse; font-size: .94em; font-variant-numeric: tabular-nums; }
+:is(.prose, .cm-block-html, .cm-block-table) :is(th, td) { padding: 6px 13px; border: 1px solid var(--line); }
+:is(.prose, .cm-block-html, .cm-block-table) th { font-weight: 600; background: var(--code-bg); }
+.prose li.task { list-style: none; }
+.prose .box { display: inline-block; width: 13px; height: 13px; margin: 0 6px 0 -19px; vertical-align: -1px; border: 1.5px solid var(--faint); border-radius: 3px; }
+.prose .box.checked { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 2px #fff; }
+.prose .toc { margin: 0 0 1.2em; font-size: .94em; }
+.prose .toc a { display: block; line-height: 1.8; text-decoration: none; }
+.prose .math-block { margin: 0 0 .9em; overflow-x: auto; }
+.prose .footnotes { font-size: .88em; color: var(--muted); }
+.prose .footnotes-sep { margin: 2em 0 1em; }
+.prose .footnote-ref a, .prose .footnote-backref { text-decoration: none; }
+.prose .mermaid { text-align: center; }
+.prose .mermaid svg { max-width: 100%; height: auto; }

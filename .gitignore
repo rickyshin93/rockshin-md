@@ -1,0 +1,9 @@
+node_modules/
+dist/
+build/
+.mygo/
+.tools/
+.artifacts/
+release-files/
+website/.gate/
+.DS_Store

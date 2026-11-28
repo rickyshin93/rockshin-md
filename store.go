@@ -1,0 +1,421 @@
+package main
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const maxDoc = 64 << 20
+
+// errConflict is what saving returns when the file is no longer what the
+// document was read from or last written as.
+var errConflict = errors.New("文件已被其他应用修改，或已被删除。")
+
+// Doc is an open document, which a tab shows.
+type Doc struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	// Path is the document's file, "" while it is untitled.
+	Path string `json:"path"`
+	// Edited reports text that is not in the document's file.
+	Edited bool `json:"edited"`
+	// Conflict reports that the file changed or went away while the
+	// document had such text: saving would lose one of the two.
+	Conflict bool `json:"conflict"`
+
+	text  string
+	saved [sha256.Size]byte // of the file's content, as last read or written
+	mtime time.Time
+	size  int64
+	draft string // where an untitled document's text is kept between runs
+}
+
+// Store holds the open documents and does their file work: it reads and
+// writes them, notices files changed by other apps, and keeps untitled
+// documents as drafts, so that nothing typed is lost when the app goes.
+type Store struct {
+	mu   sync.Mutex
+	dir  string // of the drafts
+	next int
+	docs map[int]*Doc
+}
+
+func newStore(dir string) *Store { return &Store{dir: dir, docs: map[int]*Doc{}} }
+
+func (s *Store) add(d *Doc) *Doc {
+	s.next++
+	d.ID = s.next
+	s.docs[d.ID] = d
+	return d
+}
+
+func (s *Store) get(id int) (*Doc, error) {
+	if d := s.docs[id]; d != nil {
+		return d, nil
+	}
+	return nil, errors.New("这个文稿已经关闭。")
+}
+
+// Get returns a copy of a document's state.
+func (s *Store) Get(id int) (Doc, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.docs[id]
+	if d == nil {
+		return Doc{}, false
+	}
+	return *d, true
+}
+
+// Text returns a document's text.
+func (s *Store) Text(id int) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.get(id)
+	if err != nil {
+		return "", err
+	}
+	return d.text, nil
+}
+
+// New opens an untitled document, named apart from the other untitled ones.
+func (s *Store) New() Doc { return s.restore("", "") }
+
+// restore opens an untitled document with the text of a draft; without a
+// draft, an empty one.
+func (s *Store) restore(draft, name string) Doc {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := &Doc{Name: name, draft: draft}
+	if draft == "" {
+		d.draft = filepath.Join(s.dir, fmt.Sprintf("%d.md", time.Now().UnixNano()))
+	} else if b, err := os.ReadFile(draft); err == nil {
+		d.text = string(b)
+	}
+	for n := 1; d.Name == ""; n++ {
+		name := "未命名"
+		if n > 1 {
+			name = fmt.Sprintf("未命名 %d", n)
+		}
+		if !slices.ContainsFunc(slices.Collect(maps.Values(s.docs)), func(o *Doc) bool { return o.Path == "" && o.Name == name }) {
+			d.Name = name
+		}
+	}
+	d.Edited = d.text != ""
+	return *s.add(d)
+}
+
+// read loads a document's file into it.
+func (d *Doc) read() error {
+	info, err := os.Stat(d.Path)
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxDoc {
+		return errors.New("文件超过 64 MB。")
+	}
+	b, err := os.ReadFile(d.Path)
+	if err != nil {
+		return err
+	}
+	d.text, d.saved, d.mtime, d.size = string(b), sha256.Sum256(b), info.ModTime(), int64(len(b))
+	d.Edited, d.Conflict = false, false
+	return nil
+}
+
+// Open opens the document of a file, or returns the one that is open.
+func (s *Store) Open(path string) (Doc, error) {
+	path, _ = filepath.Abs(path)
+	path = canon(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.docs {
+		if d.Path == path {
+			return *d, nil
+		}
+	}
+	d := &Doc{Path: path, Name: filepath.Base(path)}
+	if err := d.read(); err != nil {
+		return Doc{}, err
+	}
+	return *s.add(d), nil
+}
+
+// Set replaces a document's text, as the user types.
+func (s *Store) Set(id int, text string) (Doc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.get(id)
+	if err != nil {
+		return Doc{}, err
+	}
+	d.text = text
+	if d.Path == "" {
+		d.Edited = text != ""
+	} else {
+		d.Edited = sha256.Sum256([]byte(text)) != d.saved
+	}
+	return *d, nil
+}
+
+// changed reports whether the document's file is not what the document
+// last read or wrote: other content, or gone.
+func (d *Doc) changed() bool {
+	info, err := os.Stat(d.Path)
+	if err != nil {
+		return true
+	}
+	if info.ModTime().Equal(d.mtime) && info.Size() == d.size {
+		return false
+	}
+	b, err := os.ReadFile(d.Path)
+	if err != nil || sha256.Sum256(b) != d.saved {
+		return true
+	}
+	d.mtime, d.size = info.ModTime(), info.Size() // touched, not changed
+	return false
+}
+
+// Save writes a document's text to its file, or to its draft while it is
+// untitled. A file changed by another app is left alone, unless force
+// says the document's text is the one to keep.
+func (s *Store) Save(id int, force bool) (Doc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.get(id)
+	if err != nil {
+		return Doc{}, err
+	}
+	if d.Path == "" {
+		if d.text == "" {
+			os.Remove(d.draft)
+			return *d, nil
+		}
+		os.MkdirAll(filepath.Dir(d.draft), 0o755)
+		return *d, writeFile(d.draft, d.text)
+	}
+	if !force && (d.Conflict || d.changed()) {
+		d.Conflict = d.Edited
+		if d.Edited {
+			return *d, errConflict
+		}
+		return *d, nil // nothing of ours to write: Check takes the file's text
+	}
+	if !d.Edited && !force {
+		return *d, nil
+	}
+	err = d.write(d.Path)
+	return *d, err
+}
+
+func (d *Doc) write(path string) error {
+	if err := writeFile(path, d.text); err != nil {
+		return err
+	}
+	d.Path, d.Name = path, filepath.Base(path)
+	d.saved, d.size = sha256.Sum256([]byte(d.text)), int64(len(d.text))
+	if info, err := os.Stat(path); err == nil {
+		d.mtime = info.ModTime()
+	}
+	d.Edited, d.Conflict = false, false
+	return nil
+}
+
+// SaveAs writes a document to another file, which is its file from then
+// on; an untitled document's draft is done with.
+func (s *Store) SaveAs(id int, path string) (Doc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.get(id)
+	if err != nil {
+		return Doc{}, err
+	}
+	path = canon(path) // as Open knows files, so that this one is not opened a second time
+	for _, o := range s.docs {
+		if o != d && o.Path == path {
+			return *d, errors.New("这个文件已经在另一个标签页里打开。")
+		}
+	}
+	if err := d.write(path); err != nil {
+		return *d, err
+	}
+	if d.draft != "" {
+		os.Remove(d.draft)
+		d.draft = ""
+	}
+	return *d, nil
+}
+
+// Check looks at a document's file for changes by other apps. A document
+// without unsaved text takes the file's text, and reloaded says so; one
+// with unsaved text is in conflict.
+func (s *Store) Check(id int) (doc Doc, reloaded bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.docs[id]
+	if d == nil || d.Path == "" || !d.changed() {
+		if d != nil {
+			return *d, false
+		}
+		return Doc{}, false
+	}
+	if d.Edited {
+		d.Conflict = true
+		return *d, false
+	}
+	if err := d.read(); err != nil { // deleted: what the user has is now all there is
+		d.Edited, d.Conflict = true, true
+		return *d, false
+	}
+	return *d, true
+}
+
+// Revert reads a document's file again, giving up the unsaved text.
+func (s *Store) Revert(id int) (Doc, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d, err := s.get(id)
+	if err != nil || d.Path == "" {
+		return Doc{}, err
+	}
+	err = d.read()
+	return *d, err
+}
+
+// Close forgets a document. Its draft goes with it, unless it is kept to
+// open the document again next time.
+func (s *Store) Close(id int, keepDraft bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if d := s.docs[id]; d != nil && d.draft != "" && !keepDraft {
+		os.Remove(d.draft)
+	}
+	delete(s.docs, id)
+}
+
+// canon is a path as documents know theirs: symlinks resolved, for a path
+// that is gone by now as far as its folder goes.
+func canon(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		return filepath.Join(dir, filepath.Base(path))
+	}
+	return path
+}
+
+// under reports whether path is dir or in it.
+func under(dir, path string) bool {
+	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// Under returns the documents whose files are a file or in a folder.
+func (s *Store) Under(path string) []int {
+	path = canon(path)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []int
+	for id, d := range s.docs {
+		if d.Path != "" && under(path, d.Path) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Moved makes the documents of a file or folder that was renamed follow
+// it, and returns them.
+func (s *Store) Moved(from, to string) []int {
+	from, to = canon(from), canon(to)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var ids []int
+	for id, d := range s.docs {
+		if d.Path != "" && under(from, d.Path) {
+			d.Path = to + strings.TrimPrefix(d.Path, from)
+			d.Name = filepath.Base(d.Path)
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// writeFile replaces a file's content in one step: a crash or a full disk
+// leaves the old file whole. The file keeps its permissions.
+func writeFile(path, text string) error {
+	mode := os.FileMode(0o644)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return os.WriteFile(path, []byte(text), mode) // a folder we can't create files in
+	}
+	_, err = tmp.WriteString(text)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), mode)
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+	}
+	return err
+}
+
+// A session is the tabs of every window, which the next run opens again.
+type session struct {
+	Windows []sessionWindow `json:"windows"`
+}
+type sessionWindow struct {
+	Tabs   []sessionTab `json:"tabs"`
+	Active int          `json:"active"` // index into Tabs
+}
+type sessionTab struct {
+	Path  string `json:"path,omitempty"`
+	Draft string `json:"draft,omitempty"`
+	Name  string `json:"name,omitempty"`
+}
+
+func (s *Store) sessionTab(id int) (sessionTab, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	d := s.docs[id]
+	if d == nil || (d.Path == "" && d.text == "") {
+		return sessionTab{}, false // an empty untitled document is not worth bringing back
+	}
+	if d.Path != "" {
+		return sessionTab{Path: d.Path}, true
+	}
+	return sessionTab{Draft: d.draft, Name: d.Name}, true
+}
+
+func readSession(file string) session {
+	var s session
+	if b, err := os.ReadFile(file); err == nil {
+		json.Unmarshal(b, &s)
+	}
+	return s
+}
+
+func writeSession(file string, s session) error {
+	b, _ := json.MarshalIndent(s, "", "  ")
+	return writeFile(file, string(b))
+}
