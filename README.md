@@ -45,6 +45,6 @@ The build writes the app and installer under `build/`. On a Mac, `bun run smoke`
 
 ## Release
 
-Update `package.json` and add a matching version section to `CHANGELOG.md`. Push an annotated `v<version>` tag. GitHub Actions builds both native installers and publishes them together with verified update assets and checksums. Tagged builds require the repository's `MYGO_UPDATER_PRIVATE_KEY` secret. Keep a secure backup of the original key outside Git so installed versions can continue to trust releases.
+Update `package.json`, add a matching version section to `CHANGELOG.md`, and run `bun scripts/build-website.ts` to refresh the download links. Commit the changes and push an annotated `v<version>` tag with the release notes. GitHub Actions builds both native installers and publishes them together with verified update assets and checksums. Tagged builds require the repository's `MYGO_UPDATER_PRIVATE_KEY` secret. Keep a secure backup of the original key outside Git so installed versions can continue to trust releases.
 
 The website is served from `website/` by GitHub Pages. See the [MIT license](LICENSE).
