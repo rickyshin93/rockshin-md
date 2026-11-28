@@ -42,7 +42,7 @@ const pages = [
     lang: 'zh-CN', locale: 'zh_CN', path: 'zh/', css: '../', alternate: '../', alternateLabel: 'English',
     title: 'Rockshin MD — macOS 与 Windows 开源 Markdown 编辑器',
     description: 'Rockshin MD 是一款免费、开源、本地优先的 Markdown 编辑器。支持即时预览、Mermaid、公式以及导出 PDF 和 HTML。',
-    headline: '用 Markdown 写作，边写边看。',
+    headline: 'Markdown 写作，<br>边写边看。',
     intro: 'Rockshin MD 是一款免费的开源 Markdown 编辑器。打开本地文件即可写作，排版随输入更新，也能随时切回源码模式。',
     download: '下载', source: '源代码', caption: 'Rockshin MD 打开示例文稿时的界面。',
     featuresHeading: '用纯文本写作和整理文稿',
