@@ -1,0 +1,211 @@
+{
+  "@columnTitle": {
+    "placeholders": {
+      "number": {
+        "type": "int"
+      }
+    }
+  },
+  "@headingLevel": {
+    "placeholders": {
+      "level": {
+        "type": "int"
+      }
+    }
+  },
+  "@imagesRemoved": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "@lineNumber": {
+    "placeholders": {
+      "line": {
+        "type": "int"
+      }
+    }
+  },
+  "@unusedImages": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "folder": {
+        "type": "String"
+      }
+    }
+  },
+  "@wordSelection": {
+    "placeholders": {
+      "selected": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "@wordStatus": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "addColumn": "+ Column",
+  "addRow": "+ Row",
+  "appearance": "Appearance",
+  "autosave": "Autosave",
+  "bodyText": "Body Text",
+  "bold": "Bold",
+  "cancel": "Cancel",
+  "checkUpdates": "Check for Updates…",
+  "chooseFolder": "Open Folder…",
+  "chooseOrSave": "Save the document or select a folder in the file tree first.",
+  "chooseTreeFolder": "Choose the folder to show in the file tree",
+  "cleanImages": "Remove Unused Images…",
+  "close": "Close",
+  "closeTab": "Close Tab",
+  "closeWindow": "Close Window",
+  "codeBlock": "Code Block",
+  "columnTitle": "Column {number}",
+  "conflictMessage": "Another app changed or deleted this file.",
+  "conflictSaveDetail": "Save your changes to overwrite the version on disk, or discard them.",
+  "conflictTitle": "“{name}” was changed or deleted by another app.",
+  "copyImage": "Copy Image",
+  "copyImageAddress": "Copy Image Address",
+  "copyLocalImagesOnly": "Only local images can be copied.",
+  "copyUnsupportedImage": "This image format cannot be copied.",
+  "customCss": "Custom CSS…",
+  "customCssHint": "Custom styles. Save this file and reopen the window to apply them. For example:",
+  "dark": "Dark",
+  "deleteImage": "Remove Image",
+  "discard": "Discard",
+  "discardChanges": "Discard Changes",
+  "divider": "Divider",
+  "documentClosed": "This document is closed.",
+  "documentTooLarge": "The file exceeds 64 MB.",
+  "done": "Done",
+  "emptyMermaid": "Empty Mermaid diagram",
+  "emptyToc": "Table of contents: no headings yet",
+  "exportHtml": "Export HTML…",
+  "exportPdf": "Export PDF…",
+  "exported": "Exported {name}. Click to show in folder.",
+  "fileAlreadyOpen": "This file is already open in another tab.",
+  "fileTree": "File Tree",
+  "files": "Files",
+  "filledWidth": "Full",
+  "find": "Find",
+  "findFolder": "Find in Folder…",
+  "findMenu": "Find…",
+  "findReplace": "Find and Replace…",
+  "focusMode": "Focus Mode",
+  "fontSize": "Font Size",
+  "format": "Format",
+  "fullWidth": "Fill Window",
+  "headingLevel": "Heading {level}",
+  "imageFolder": "Image Folder",
+  "imageFormatUnsupported": "Unsupported image format: {name}",
+  "imageTooLarge": "The image exceeds 64 MB.",
+  "imageZoom": "Image Size",
+  "images": "Images",
+  "imagesRemoved": "{count, plural, one {Moved one image to the Trash} other {Moved # images to the Trash}}",
+  "inlineCode": "Inline Code",
+  "insertImage": "Image…",
+  "invalidLanguage": "Unsupported application language.",
+  "invalidName": "A name cannot be empty or contain / or :.",
+  "italic": "Italic",
+  "keepMine": "Keep My Changes",
+  "language": "Language",
+  "light": "Light",
+  "lineNumber": "Line {line}",
+  "lineWidth": "Line Width",
+  "link": "Link",
+  "mathBlock": "Math Block",
+  "nameTaken": "An item named “{name}” already exists.",
+  "newFile": "New File",
+  "newFolder": "New Folder",
+  "newTab": "New Tab",
+  "newWindow": "New Window",
+  "nextTab": "Next Tab",
+  "noHeadings": "No headings yet",
+  "noMarkdownFiles": "No Markdown files in this folder",
+  "noMatchingFiles": "No matching files",
+  "noSearchResults": "No results found",
+  "noUnusedImages": "No unused images",
+  "openFile": "Open…",
+  "orderedList": "Ordered List",
+  "outline": "Outline",
+  "paragraph": "Paragraph",
+  "parentFolder": "Parent Folder",
+  "previousTab": "Previous Tab",
+  "print": "Print…",
+  "quickOpen": "Quick Open…",
+  "quickOpenPlaceholder": "Open by filename…",
+  "quote": "Quote",
+  "removeColumn": "− Column",
+  "removeRow": "− Row",
+  "rename": "Rename",
+  "replace": "Replace",
+  "replaceAll": "Replace all",
+  "replaceWith": "Replace",
+  "save": "Save",
+  "saveAs": "Save As…",
+  "saveBeforeClosing": "Your changes will be lost. You can save them, discard them, or cancel to keep editing.",
+  "saveBeforeImages": "Save the document first. Images are stored in a folder next to it.",
+  "saveBeforeLink": "Save the document before opening a relative link.",
+  "saveEdited": "Save changes to “{name}”?",
+  "saveFailed": "Could not save “{name}”",
+  "saveNewBeforeClosing": "The new document will be lost if closed without saving.",
+  "savePrompt": "Save…",
+  "saveShowsFolder": "Save a document to see its folder here.",
+  "saveUntitled": "Save “{name}”?",
+  "search": "Search",
+  "searchAll": "Select all",
+  "searchCurrent": "Current match",
+  "searchFolder": "Find in folder…",
+  "searchLimit": "Showing the first 300 matches",
+  "searchMatchCase": "Match case",
+  "searchNext": "Next",
+  "searchOnLine": "on line",
+  "searchPrevious": "Previous",
+  "searchRegex": "Regular expression",
+  "searchReplaced": "Replaced $ matches",
+  "searchReplacedLine": "Replaced match on line $",
+  "searchWholeWord": "Whole word",
+  "settings": "Settings",
+  "settingsMenu": "Settings…",
+  "showInFolder": "Show in Folder",
+  "sidebar": "Sidebar",
+  "sourceMode": "Source Mode",
+  "spellcheck": "Spell Check",
+  "startWriting": "Start writing…",
+  "strike": "Strikethrough",
+  "system": "Follow System",
+  "table": "Table",
+  "tableSource": "Source",
+  "taskList": "Task List",
+  "theme": "Theme",
+  "themeDefault": "Default",
+  "themeGraphite": "Graphite",
+  "themeMist": "Mist",
+  "themePaper": "Paper",
+  "toc": "Table of Contents",
+  "trash": "Move to Trash",
+  "trashConfirm": "Move “{name}” to the Trash?",
+  "typewriter": "Typewriter Mode",
+  "unorderedList": "Bulleted List",
+  "unsupportedLink": "Only HTTP, HTTPS, and mailto links can be opened.",
+  "untitled": "Untitled",
+  "unusedImages": "{count, plural, one {One image in “{folder}” is unused by this folder's documents.} other {# images in “{folder}” are unused by this folder's documents.}}",
+  "unusedImagesDetail": "They will be moved to the Trash.",
+  "useDiskVersion": "Use Version on Disk",
+  "view": "View",
+  "wordSelection": "{selected} / {total, plural, one {# word} other {# words}} selected",
+  "wordStatus": "{count, plural, one {# word} other {# words}} · {minutes} min read"
+}

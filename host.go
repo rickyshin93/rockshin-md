@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -21,6 +20,7 @@ import (
 	"unicode"
 
 	"github.com/egoist/mygo"
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 const maxImage = 64 << 20
@@ -52,7 +52,7 @@ func serveImage(w http.ResponseWriter, r *http.Request) {
 func storeImage(dir, sub, name string, data []byte) (string, error) {
 	ext := strings.ToLower(filepath.Ext(name))
 	if !imageExts[ext] {
-		return "", errors.New("不支持的图片格式：" + name)
+		return "", errors.New(locales.ImageFormatUnsupported(name))
 	}
 	base := strings.Map(func(r rune) rune {
 		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '-' || r == '_' {
@@ -82,7 +82,7 @@ func (h *Host) dir(id int) (string, error) {
 	if d, ok := h.store.Get(id); ok && d.Path != "" {
 		return filepath.Dir(d.Path), nil
 	}
-	return "", errors.New("请先保存文稿，图片会存到文稿旁的 assets 文件夹。")
+	return "", errors.New(locales.SaveBeforeImages())
 }
 
 // SaveImage stores a pasted image next to a document and returns its path
@@ -108,7 +108,7 @@ func (h *Host) ImportImage(id int, path string) (string, error) {
 
 func importImage(dir, sub, path string) (string, error) {
 	if !isImage(path) {
-		return "", errors.New("不支持的图片格式：" + filepath.Base(path))
+		return "", errors.New(locales.ImageFormatUnsupported(filepath.Base(path)))
 	}
 	if rel, err := filepath.Rel(dir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return filepath.ToSlash(rel), nil
@@ -118,7 +118,7 @@ func importImage(dir, sub, path string) (string, error) {
 		return "", err
 	}
 	if info.Size() > maxImage {
-		return "", errors.New("图片超过 64 MB。")
+		return "", errors.New(locales.ImageTooLarge())
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -131,7 +131,7 @@ func importImage(dir, sub, path string) (string, error) {
 func (h *Host) PickImages(ctx context.Context) ([]string, error) {
 	return mygo.Dialog.Open(mygo.OpenDialogOptions{
 		Parent: mygo.CallerWindow(ctx), Multiple: true,
-		Filters: []mygo.FileFilter{{Name: "图片", MIMETypes: []string{"image/*"}}},
+		Filters: []mygo.FileFilter{{Name: locales.Images(), MIMETypes: []string{"image/*"}}},
 	})
 }
 
@@ -154,12 +154,12 @@ func (h *Host) local(id int, src string) string {
 func (h *Host) CopyImage(id int, src string) error {
 	f, err := os.Open(h.local(id, src))
 	if err != nil {
-		return errors.New("只能复制本地图片。")
+		return errors.New(locales.CopyLocalImagesOnly())
 	}
 	defer f.Close()
 	img, _, err := image.Decode(f)
 	if err != nil {
-		return errors.New("这种图片格式无法复制。")
+		return errors.New(locales.CopyUnsupportedImage())
 	}
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
@@ -225,9 +225,9 @@ func (h *Host) CleanImages(ctx context.Context, id int, only string) (int, error
 	} else if len(files) > 0 {
 		res, _ := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: mygo.CallerWindow(ctx), Type: mygo.MessageWarning,
-			Message: fmt.Sprintf("「%s」里有 %d 张图片没有被这个文件夹里的文稿用到。", sub, len(files)),
-			Detail:  "它们会被移到废纸篓。",
-			Buttons: []string{"移到废纸篓", "取消"}, CancelButton: 1, DestructiveButtons: []int{0},
+			Message: locales.UnusedImages(len(files), sub),
+			Detail:  locales.UnusedImagesDetail(),
+			Buttons: []string{locales.Trash(), locales.Cancel()}, CancelButton: 1, DestructiveButtons: []int{0},
 		})
 		if res.Button != 0 {
 			return 0, nil
@@ -300,7 +300,7 @@ func (h *Host) ChooseFolder(ctx context.Context) (string, error) {
 // returns the file, or "" when the user canceled.
 func (h *Host) ExportPDF(ctx context.Context, id int) (string, error) {
 	win := mygo.CallerWindow(ctx)
-	name := "未命名.pdf"
+	name := locales.Untitled() + ".pdf"
 	if d, ok := h.store.Get(id); ok {
 		name = strings.TrimSuffix(d.Name, filepath.Ext(d.Name)) + ".pdf"
 		if d.Path != "" {
@@ -337,7 +337,7 @@ func (h *Host) Reveal(path string) { mygo.Shell.ShowItemInFolder(path) }
 // OpenLink opens a web or mail link in the system's app for it.
 func (h *Host) OpenLink(url string) error {
 	if !strings.HasPrefix(url, "http://") && !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "mailto:") {
-		return errors.New("只能打开 http、https 和 mailto 链接。")
+		return errors.New(locales.UnsupportedLink())
 	}
 	return mygo.Shell.OpenExternal(url)
 }

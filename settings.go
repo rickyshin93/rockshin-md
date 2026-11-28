@@ -2,11 +2,13 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 // Settings are the user's preferences, shared by every window.
@@ -70,6 +72,31 @@ func (s Settings) source() mygo.ThemeSource {
 // Changed tells every window the settings.
 var Changed = mygo.NewEvent[Settings]("settings")
 
+// LanguageChanged reports the selected language, including when the effective locale stays the same.
+var LanguageChanged = mygo.NewEvent[string]("language")
+
+// Language returns the choice saved by MyGo. An empty choice follows the system.
+func (h *Host) Language() string { return mygo.App.ChosenLocale() }
+
+// SetLanguage changes the shared application language.
+func (h *Host) SetLanguage(language string) error {
+	switch language {
+	case "", "en", "zh-Hans":
+	default:
+		return errors.New(locales.InvalidLanguage())
+	}
+	h.mu.Lock()
+	wins := append([]*mygo.Window(nil), h.order...)
+	h.mu.Unlock()
+	mygo.RunOnMain(func() {
+		mygo.App.SetLocale(language)
+		for _, win := range wins {
+			LanguageChanged.Emit(win, language)
+		}
+	})
+	return nil
+}
+
 // GetSettings returns the preferences.
 func (h *Host) GetSettings() Settings {
 	h.mu.Lock()
@@ -101,7 +128,7 @@ func (h *Host) CustomCSS() string {
 // EditCustomCSS opens the user's style sheet in their editor, made with a hint of what goes there.
 func (h *Host) EditCustomCSS() error {
 	if _, err := os.Stat(h.cssFile); err != nil {
-		hint := "/* 自定义样式：保存后重新打开窗口生效。例如：\n:root { --accent: #d6336c; --sans: \"Source Han Serif SC\", serif; }\n.cm-h1 { text-align: center; }\n*/\n"
+		hint := "/* " + locales.CustomCssHint() + "\n:root { --accent: #d6336c; --sans: \"Source Han Serif SC\", serif; }\n.cm-h1 { text-align: center; }\n*/\n"
 		if err := os.WriteFile(h.cssFile, []byte(hint), 0o644); err != nil {
 			return err
 		}

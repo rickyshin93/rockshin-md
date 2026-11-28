@@ -18,7 +18,8 @@ const pages = [
     description: 'Write in Markdown with live formatting. Open local files, render Mermaid and math, and export PDF or HTML. Free for Apple Silicon Mac and Windows x64.',
     headline: 'Write in Markdown. See it take shape.',
     intro: 'Rockshin MD is a free, open-source editor for local Markdown files. See formatting as you type, then switch to source mode whenever you need it.',
-    download: 'Download', source: 'Source code', caption: 'Rockshin MD editing a sample Markdown document.',
+    download: 'Download', source: 'Source code', screenshot: 'editor-en',
+    caption: 'Rockshin MD editing a sample document in its English interface.',
     featuresHeading: 'A workspace for plain text',
     features: [
       ['Stay in the document', 'Move between files with tabs, the folder tree, and an outline. Search and replace directly in the editor.'],
@@ -32,9 +33,9 @@ const pages = [
     faqHeading: 'Common questions',
     faq: [
       ['Where are my documents stored?', 'Rockshin MD opens and saves plain Markdown in your own folders. It does not require an account or upload documents. It contacts GitHub for update checks and connects to sources you choose to open, such as remote images.'],
-      ['How do updates work?', 'Rockshin MD checks GitHub Releases automatically and offers signed updates. You can also choose “检查更新…” in the Rockshin MD menu. The update archive is verified before installation.'],
+      ['How do updates work?', 'Rockshin MD checks GitHub Releases automatically and offers signed updates. You can also check from the Rockshin MD app menu. The update archive is verified before installation.'],
       ['Why might my system show a publisher warning?', 'The first Mac release has an ad-hoc signature and no Apple notarization. The Windows installer has no Authenticode signature. SHA-256 checksums are available with the release.'],
-      ['What language is the app interface?', 'The first release uses Simplified Chinese for its menus and controls. You can write documents in any language.'],
+      ['What languages does the app support?', 'The interface follows the system language by default. You can also choose English or Simplified Chinese in Settings. Documents can be written in any language.'],
     ],
     issue: 'Report an issue',
   },
@@ -44,7 +45,7 @@ const pages = [
     description: 'Rockshin MD 是一款免费、开源、本地优先的 Markdown 编辑器。支持即时预览、Mermaid、公式以及导出 PDF 和 HTML。',
     headline: 'Markdown 写作，<br>边写边看。',
     intro: 'Rockshin MD 是一款免费的开源 Markdown 编辑器。打开本地文件即可写作，排版随输入更新，也能随时切回源码模式。',
-    download: '下载', source: '源代码', caption: 'Rockshin MD 打开示例文稿时的界面。',
+    download: '下载', source: '源代码', screenshot: 'editor', caption: 'Rockshin MD 打开示例文稿时的界面。',
     featuresHeading: '用纯文本写作和整理文稿',
     features: [
       ['在多个文稿间切换', '用标签页、文件树和大纲切换文稿，在编辑器中直接查找和替换。'],
@@ -60,7 +61,7 @@ const pages = [
       ['文稿存在哪里？', 'Rockshin MD 在你选择的本地文件夹中打开和保存 Markdown，无需账号，也不会上传文稿。应用会连接 GitHub 检查更新，远程图片等资源会连接各自的来源。'],
       ['怎样检查更新？', 'Rockshin MD 会自动检查 GitHub Releases 并提示有签名的更新。也可以从 Rockshin MD 菜单选择「检查更新…」。安装前会校验更新归档。'],
       ['系统为什么可能提示未知发布者？', '首版 Mac 应用采用临时签名，未经 Apple 公证。Windows 安装包没有 Authenticode 签名。发行页面提供安装包的 SHA-256 校验和。'],
-      ['应用界面是什么语言？', '首版菜单与控件使用简体中文，文稿可用任意语言写作。'],
+      ['应用支持哪些语言？', '界面默认跟随系统语言，也可以在设置里选择英文或简体中文。文稿可用任意语言写作。'],
     ],
     issue: '反馈问题',
   },
@@ -68,11 +69,12 @@ const pages = [
 
 for (const p of pages) {
   const url = site + p.path;
-  const image = site + 'assets/editor.jpg';
+  const image = site + 'assets/' + p.screenshot + '.jpg';
   const structuredData = {
     '@context': 'https://schema.org', '@type': 'SoftwareApplication', '@id': site + '#app',
     name: config.name, url, description: p.description, applicationCategory: 'ProductivityApplication',
-    operatingSystem: 'macOS 13+ (Apple Silicon), Windows x64', softwareVersion: pkg.version, inLanguage: 'zh-CN',
+    operatingSystem: 'macOS 13+ (Apple Silicon), Windows x64', softwareVersion: pkg.version,
+    inLanguage: ['en', 'zh-CN'],
     downloadUrl: [`${downloads}/${mac}`, `${downloads}/${windows}`],
     screenshot: image, license: repo + '/blob/main/LICENSE', sameAs: repo,
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'USD' },
@@ -124,7 +126,7 @@ for (const p of pages) {
         <div class="cluster"><a class="btn btn-primary" href="#download">${p.download}</a><a class="btn btn-ghost" href="${repo}">${p.source}</a></div>
       </div>
       <figure>
-        <img src="${p.css}assets/editor.webp" alt="${p.caption}" width="1080" height="780" fetchpriority="high">
+        <img src="${p.css}assets/${p.screenshot}.webp" alt="${p.caption}" width="1080" height="780" fetchpriority="high">
         <figcaption>${p.caption}</figcaption>
       </figure>
     </section>
@@ -171,7 +173,7 @@ writeFileSync('website/llms.txt', `# Rockshin MD
 - Platforms: macOS 13 or later on Apple Silicon, and Windows x64 with WebView2.
 - Editing: live formatting, source mode, tabs, a folder tree, outline, find and replace.
 - Rendering: Mermaid diagrams, math, tables, footnotes, and local images. Export PDF or standalone HTML.
-- App interface: Simplified Chinese.
+- App interface: English and Simplified Chinese, with the system language followed by default.
 
 ## Resources
 

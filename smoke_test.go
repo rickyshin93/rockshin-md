@@ -27,6 +27,10 @@ var smokeDir string
 
 // The app runs for real, on the built frontend, with a copy of fixtures/ open.
 func TestMain(m *testing.M) {
+	// The original smoke assertions intentionally exercise the Chinese interface.
+	if _, set := os.LookupEnv("MYGO_LOCALE"); !set {
+		os.Setenv("MYGO_LOCALE", "zh-Hans")
+	}
 	root, _ := os.Getwd()
 	smokeDir = filepath.Join(root, ".artifacts", "smoke")
 	os.RemoveAll(smokeDir)
@@ -121,6 +125,9 @@ select(0); app.actions.h2();
 select(doc().indexOf('Title'), doc().indexOf('Title') + 5); app.actions.bold();
 select(doc().indexOf('item a'), doc().length); app.actions.ul();
 if (doc() !== '## **Title**\n- item a\n- item b') throw Error('format: ' + JSON.stringify(doc()));
+await wait('bold heading', () => q('.cm-h2 .cm-strong').length);
+const strongHeading = q('.cm-h2 .cm-strong')[0];
+if (Number(getComputedStyle(strongHeading).fontWeight) <= Number(getComputedStyle(strongHeading.closest('.cm-h2')).fontWeight)) throw Error('bold text has the same weight as its heading');
 select(doc().indexOf('item a'), doc().length); app.actions.ol();
 if (!doc().endsWith('\n1. item a\n2. item b')) throw Error('ordered list: ' + JSON.stringify(doc()));
 select(doc().indexOf('item a'), doc().length); app.actions.ol();

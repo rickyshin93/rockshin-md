@@ -1,8 +1,17 @@
-Rockshin MD is a free, open-source desktop Markdown editor for local files. It pairs live formatting with standard Markdown files, and supports tabs, Mermaid, math, tables, local images, and PDF/HTML export.
+This patch adds English and Simplified Chinese, improves bold text in headings, and updates the English website screenshot.
 
-- **Apple Silicon Mac, macOS 13+:** download `rockshin-md-0.0.1-arm64.dmg`.
-- **Windows x64 with WebView2:** download `rockshin-md-setup-0.0.1-amd64.exe`.
-- Use `SHA256SUMS.txt` to verify the downloads. The JSON and tar.gz files are for automatic updates.
-- The macOS app is ad-hoc signed and has no Apple notarization. The Windows installer has no Authenticode signature. MyGo verifies update archives with the project's Ed25519 key.
+- Rockshin MD follows the system language by default. Choose English or Simplified Chinese in **Settings → Language** to switch all open windows.
+- Bold Markdown now has a distinct weight in headings, with corresponding styles in source mode and PDF/HTML output.
+- Existing installations can update from **Rockshin MD → Check for Updates…**.
 
-这是 Rockshin MD 的首个公开版本。提供 Markdown 即时预览、多标签、Mermaid、公式、表格、本地图片和 PDF／HTML 导出。支持 Apple 芯片 Mac 和 Windows x64。
+### 中文
+
+- 新增简体中文与英文界面。默认跟随系统，也可以在「设置 → 语言」切换，已打开的窗口会同步更新。
+- 修复标题里的粗体与普通标题文字看起来相同的问题，并统一源码模式和 PDF／HTML 导出的字重。
+- 英文官网换成原生英文界面截图。
+
+### Downloads
+
+- **Apple Silicon Mac, macOS 13+:** `rockshin-md-0.0.2-arm64.dmg`
+- **Windows x64 with WebView2:** `rockshin-md-setup-0.0.2-amd64.exe`
+- Verify downloads with `SHA256SUMS.txt`. The macOS app is ad-hoc signed and has no Apple notarization. The Windows installer has no Authenticode signature. MyGo verifies the update archives with the app's Ed25519 public key.

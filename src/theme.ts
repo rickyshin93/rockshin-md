@@ -16,7 +16,7 @@ export const theme = EditorView.theme({
   '&.cm-focus-mode .cm-line:not(.cm-active), &.cm-focus-mode .cm-block': { opacity: '.3' },
   '&.cm-source .cm-scroller': { fontFamily: 'var(--mono)', fontSize: '14px', lineHeight: '1.65' },
 
-  '.cm-h': { fontWeight: '650', lineHeight: '1.3', letterSpacing: '-0.01em' },
+  '.cm-h': { fontWeight: '500', lineHeight: '1.3', letterSpacing: '-0.01em' },
   '.cm-h1': { fontSize: '2em', paddingTop: '.5em', paddingBottom: '.25em' },
   '.cm-h2': { fontSize: '1.5em', paddingTop: '.6em', paddingBottom: '.2em' },
   '.cm-h3': { fontSize: '1.25em', paddingTop: '.5em', paddingBottom: '.1em' },
@@ -25,7 +25,7 @@ export const theme = EditorView.theme({
   '.cm-h6': { fontSize: '.9em', paddingTop: '.3em', color: 'var(--muted)' },
 
   '.cm-em': { fontStyle: 'italic' },
-  '.cm-strong': { fontWeight: '650' },
+  '.cm-strong': { fontWeight: '700' },
   '.cm-strike': { textDecoration: 'line-through', color: 'var(--muted)' },
   '.cm-code': { fontFamily: 'var(--mono)', fontSize: '.875em', background: 'var(--code-bg)', padding: '.15em .35em', borderRadius: '4px' },
   '.cm-link': { color: 'var(--accent)', textDecoration: 'underline', textDecorationColor: 'color-mix(in oklab, var(--accent) 35%, transparent)', textUnderlineOffset: '3px' },

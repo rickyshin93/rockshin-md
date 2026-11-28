@@ -1,3 +1,4 @@
+import { messages as t } from './locales';
 import { redo, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
 import { type EditorState, type Range, RangeSet, RangeValue, StateEffect, StateField, type Transaction } from '@codemirror/state';
@@ -34,7 +35,7 @@ function fillToc(el: HTMLElement, view: EditorView) {
     a.onclick = () => gotoLine(view, h.line);
     return a;
   }));
-  if (!items.length) el.textContent = '目录：文档里还没有标题';
+  if (!items.length) el.textContent = t.emptyToc();
 }
 /** Brings the tables of contents on screen up to date with the headings. */
 export function refreshTocs(view: EditorView) {
@@ -92,7 +93,7 @@ class BlockWidget extends WidgetType {
       measure();
     };
     if (hit) return show(hit);
-    if (!src.trim()) return show('', '空的 mermaid 图');
+    if (!src.trim()) return show('', t.emptyMermaid());
     if (!el.firstChild) el.style.minHeight = `${heights.get(src) ?? 120}px`;
     setTimeout(() => {
       if (jobs.get(el) !== job || !el.isConnected) return;
@@ -155,17 +156,17 @@ class TableWidget extends WidgetType {
       focus(nr, nc);
     };
     const tools: Record<string, (t: Table, r: number, c: number) => readonly [number, number]> = {
-      '＋行': (t, r) => { t.rows.splice(r + 1, 0, t.align.map(() => '')); return [r + 1, 0]; },
-      '－行': (t, r, c) => { if (r && t.rows.length > 2) t.rows.splice(r, 1); return [Math.min(r, t.rows.length - 1), c]; },
-      '＋列': (t, r, c) => { t.align.splice(c + 1, 0, ''); for (const row of t.rows) row.splice(c + 1, 0, ''); return [r, c + 1]; },
-      '－列': (t, r, c) => { if (t.align.length > 1) { t.align.splice(c, 1); for (const row of t.rows) row.splice(c, 1); } return [r, Math.min(c, t.align.length - 1)]; },
+      addRow: (t, r) => { t.rows.splice(r + 1, 0, t.align.map(() => '')); return [r + 1, 0]; },
+      removeRow: (t, r, c) => { if (r && t.rows.length > 2) t.rows.splice(r, 1); return [Math.min(r, t.rows.length - 1), c]; },
+      addColumn: (t, r, c) => { t.align.splice(c + 1, 0, ''); for (const row of t.rows) row.splice(c + 1, 0, ''); return [r, c + 1]; },
+      removeColumn: (t, r, c) => { if (t.align.length > 1) { t.align.splice(c, 1); for (const row of t.rows) row.splice(c, 1); } return [r, Math.min(c, t.align.length - 1)]; },
     };
 
     el.addEventListener('mousedown', (e) => {
       const tool = (e.target as Element).closest<HTMLElement>('.cm-table-tools span');
-      if (!tool) return;
+      if (!tool || tool.parentElement !== el.firstElementChild) return;
       e.preventDefault();
-      if (tools[tool.textContent!]) return restructure(tools[tool.textContent!]);
+      if (tool.dataset.action !== 'tableSource') return restructure(tools[tool.dataset.action!]);
       view.dispatch({ selection: { anchor: range()[0] } });
       view.focus();
     });
@@ -200,7 +201,7 @@ class TableWidget extends WidgetType {
         handled();
         const i = r * cols + c + (e.shiftKey ? -1 : 1);
         if (i < 0) return;
-        if (i >= rows * cols) return restructure(tools['＋行']);
+        if (i >= rows * cols) return restructure(tools.addRow);
         focus(Math.floor(i / cols), i % cols);
       } else if (e.key === 'Enter' || e.key === 'ArrowDown') {
         handled();
@@ -250,7 +251,12 @@ class TableWidget extends WidgetType {
       });
     });
     tools.className = 'cm-table-tools';
-    tools.append(...['＋行', '－行', '＋列', '－列', '源码'].map((text) => Object.assign(document.createElement('span'), { textContent: text })));
+    tools.append(...(['addRow', 'removeRow', 'addColumn', 'removeColumn', 'tableSource'] as const).map((action) => {
+      const button = document.createElement('span');
+      button.dataset.action = action;
+      button.textContent = t[action]();
+      return button;
+    }));
     el.replaceChildren(tools, dom);
     view.requestMeasure({ read: () => { heights.set(src, el.offsetHeight); } });
   }

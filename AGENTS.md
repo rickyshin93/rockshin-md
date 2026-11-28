@@ -23,7 +23,7 @@
 - `src/settings.ts`：页面侧的设置对象，编辑器插件运行时直接读它（专注 / 打字机 / 拼写检查），所以切标签不用逐个状态重配；`src/prefs.ts` 设置面板，`src/palette.ts` 快速打开。
 - `src/prose.css`：渲染后 Markdown 与代码配色的样式，应用、打印、导出 HTML 共用一份。
 - `src/render.ts`：markdown-it、消毒、mermaid 缓存、KaTeX、代码高亮；`src/export.ts`：打印 DOM；`src/export.ts` 还负责单文件 HTML；`src/sidebar.ts`：侧边栏（文件树 + 大纲 + 搜索）。
-- `src/mygo.ts` 是 `mygo generate` 生成的，不手改。
+- 界面文案统一放在 `locales/en.json` 和 `locales/zh-Hans.json`。`src/mygo.ts`、`src/locales.ts` 和 `locales/catalog_gen.go` 由 `mygo generate` 生成，不手改。
 
 ## 约定
 

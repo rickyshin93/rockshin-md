@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 func write(t *testing.T, path, text string) {
@@ -84,7 +86,7 @@ func TestStoreOtherAppChangesFile(t *testing.T) {
 	// Edited: neither text is dropped without the user saying which.
 	s.Set(doc.ID, "mine")
 	write(t, path, "theirs again")
-	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) || read(t, path) != "theirs again" {
+	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) || err.Error() != locales.ConflictMessage() || read(t, path) != "theirs again" {
 		t.Fatalf("save over another app's change: %v, file %q", err, read(t, path))
 	}
 	if doc, _ := s.Get(doc.ID); !doc.Conflict {

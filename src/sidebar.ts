@@ -1,3 +1,4 @@
+import { messages as t } from './locales';
 import type { EditorView } from '@codemirror/view';
 import { gotoLine } from './blocks';
 import { Host, type MenuEntry } from './mygo';
@@ -30,16 +31,16 @@ export function createSidebar(view: EditorView, { open, report }: SidebarOptions
       item.onclick = () => gotoLine(view, h.line);
       return item;
     });
-    $('outline').replaceChildren(...items.length ? items : [el('p', { textContent: '没有标题' })]);
+    $('outline').replaceChildren(...items.length ? items : [el('p', { textContent: t.noHeadings() })]);
   }
 
   // What the menu of a file, a folder, or the tree's empty space does.
   async function menu(target: string, dir: boolean) {
     const folder = dir ? target : dirOf(target), root = target === st.root;
     const entries: MenuEntry[] = [
-      { id: 'file', label: '新建文件' }, { id: 'folder', label: '新建文件夹' }, { id: '', label: '' },
-      ...(root ? [] : [{ id: 'rename', label: '重新命名' }, { id: 'trash', label: '移到废纸篓' }, { id: '', label: '' }]),
-      { id: 'reveal', label: '在访达中显示' },
+      { id: 'file', label: t.newFile() }, { id: 'folder', label: t.newFolder() }, { id: '', label: '' },
+      ...(root ? [] : [{ id: 'rename', label: t.rename() }, { id: 'trash', label: t.trash() }, { id: '', label: '' }]),
+      { id: 'reveal', label: t.showInFolder() },
     ];
     const action = await Host.popup(entries);
     if (action === 'reveal') return Host.reveal(target);
@@ -108,15 +109,15 @@ export function createSidebar(view: EditorView, { open, report }: SidebarOptions
       }
       if (e.path === renaming) rename(row, e.path, e.dir);
     }
-    if (!entries.length && !depth) parent.append(el('p', { textContent: '这里没有 Markdown 文件' }));
+    if (!entries.length && !depth) parent.append(el('p', { textContent: t.noMarkdownFiles() }));
   }
 
   async function files() {
     const setRoot = (root: string) => { st.root = root; save(); void files(); };
-    const choose = el('span', { textContent: '打开文件夹…', title: '选择文件树显示的文件夹' });
+    const choose = el('span', { textContent: t.chooseFolder(), title: t.chooseTreeFolder() });
     choose.onclick = () => void Host.chooseFolder().then((dir) => dir && setRoot(dir), report);
-    if (!st.root) return $('files').replaceChildren(el('p', { textContent: '保存文稿后，这里显示它所在的文件夹。' }), choose);
-    const head = el('div', { className: 'side-head' }), up = el('span', { textContent: '↑', title: '上级文件夹' }), add = el('span', { textContent: '＋', title: '新建文件' }), list = el('div', { className: 'tree' });
+    if (!st.root) return $('files').replaceChildren(el('p', { textContent: t.saveShowsFolder() }), choose);
+    const head = el('div', { className: 'side-head' }), up = el('span', { textContent: '↑', title: t.parentFolder() }), add = el('span', { textContent: '＋', title: t.newFile() }), list = el('div', { className: 'tree' });
     up.onclick = () => setRoot(dirOf(st.root));
     add.onclick = () => void menu(st.root, true).catch(report);
     head.append(el('b', { textContent: st.root.slice(st.root.lastIndexOf('/') + 1) || '/', title: st.root }), add, up, choose);
@@ -128,7 +129,7 @@ export function createSidebar(view: EditorView, { open, report }: SidebarOptions
 
   async function search() {
     const query = ($('search-input') as HTMLInputElement).value, box = $('search-results');
-    if (!st.root) return box.replaceChildren(el('p', { textContent: '先保存文稿或在文件树里选一个文件夹。' }));
+    if (!st.root) return box.replaceChildren(el('p', { textContent: t.chooseOrSave() }));
     if (!query.trim()) return box.replaceChildren();
     const hits = await Host.searchFiles(st.root, query).catch((err) => { report(err); return []; });
     const rows: HTMLElement[] = [];
@@ -138,12 +139,12 @@ export function createSidebar(view: EditorView, { open, report }: SidebarOptions
         file = hit.path;
         rows.push(el('div', { className: 'hit-file', textContent: hit.name, title: hit.path }));
       }
-      const row = el('div', { className: 'row hit', textContent: hit.text, title: `第 ${hit.line} 行` });
+      const row = el('div', { className: 'row hit', textContent: hit.text, title: t.lineNumber(hit.line) });
       row.onclick = () => open(hit.path, hit.line);
       rows.push(row);
     }
-    box.replaceChildren(...rows.length ? rows : [el('p', { textContent: '没有找到' })]);
-    if (hits.length >= 300) box.append(el('p', { textContent: '只显示前 300 处' }));
+    box.replaceChildren(...rows.length ? rows : [el('p', { textContent: t.noSearchResults() })]);
+    if (hits.length >= 300) box.append(el('p', { textContent: t.searchLimit() }));
   }
   ($('search-input') as HTMLInputElement).onkeydown = (e) => { if (e.key === 'Enter') void search(); };
 
@@ -175,6 +176,14 @@ export function createSidebar(view: EditorView, { open, report }: SidebarOptions
 
   return {
     toggle,
+    refresh() {
+      if (!st.open) return;
+      if (st.tab === 'search') {
+        if ($('search-results').hasChildNodes()) void search();
+      } else if (!$('files').querySelector('input') || st.tab !== 'files') {
+        show();
+      }
+    },
     /** The folder the tree shows, which searching and opening by name go through. */
     root: () => st.root,
     /** The document changed: its outline follows. */

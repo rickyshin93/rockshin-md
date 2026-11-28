@@ -137,6 +137,8 @@ export const Host = {
   importImage: bind<[number, string], string>("Host.ImportImage", (id: number, path: string) => [id, path]),
   /** KeepMine saves a document over the changes another app made to its file. */
   keepMine: bind<[number], void>("Host.KeepMine", (id: number) => [id]),
+  /** Language returns the choice saved by MyGo. An empty choice follows the system. */
+  language: bind<[], string>("Host.Language", () => []),
   /** ListDir lists a folder for the file tree. */
   listDir: bind<[string], Entry[]>("Host.ListDir", (dir: string) => [dir]),
   /** ListFiles lists the documents under a folder, for opening one by name. */
@@ -191,6 +193,8 @@ export const Host = {
   session: bind<[], TabState>("Host.Session", () => []),
   /** SetContent replaces a document's text, as the user types; it is saved a moment later. */
   setContent: bind<[number, string], void>("Host.SetContent", (id: number, text: string) => [id, text]),
+  /** SetLanguage changes the shared application language. */
+  setLanguage: bind<[string], void>("Host.SetLanguage", (language: string) => [language]),
   /** SetSettings changes the preferences, for every window and the next run. */
   setSettings: bind<[Settings], void>("Host.SetSettings", (s: Settings) => [s]),
   /**
@@ -206,6 +210,8 @@ export const Host = {
 export const events = {
   /** Changed tells every window the settings. */
   settings: event<Settings>("settings"),
+  /** LanguageChanged reports the selected language, including when the effective locale stays the same. */
+  language: event<string>("language"),
   /** Menu tells a window's page which menu command was chosen. */
   menu: event<string>("menu"),
   /** Tabs tells a window's page its tabs, whenever they or their documents change. */

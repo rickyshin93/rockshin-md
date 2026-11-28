@@ -12,13 +12,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 const maxDoc = 64 << 20
 
 // errConflict is what saving returns when the file is no longer what the
 // document was read from or last written as.
-var errConflict = errors.New("文件已被其他应用修改，或已被删除。")
+var errConflict error = conflictError{}
+
+type conflictError struct{}
+
+func (conflictError) Error() string { return locales.ConflictMessage() }
 
 // Doc is an open document, which a tab shows.
 type Doc struct {
@@ -62,7 +68,7 @@ func (s *Store) get(id int) (*Doc, error) {
 	if d := s.docs[id]; d != nil {
 		return d, nil
 	}
-	return nil, errors.New("这个文稿已经关闭。")
+	return nil, errors.New(locales.DocumentClosed())
 }
 
 // Get returns a copy of a document's state.
@@ -121,7 +127,7 @@ func (d *Doc) read() error {
 		return err
 	}
 	if info.Size() > maxDoc {
-		return errors.New("文件超过 64 MB。")
+		return errors.New(locales.DocumentTooLarge())
 	}
 	b, err := os.ReadFile(d.Path)
 	if err != nil {
@@ -242,7 +248,7 @@ func (s *Store) SaveAs(id int, path string) (Doc, error) {
 	path = canon(path) // as Open knows files, so that this one is not opened a second time
 	for _, o := range s.docs {
 		if o != d && o.Path == path {
-			return *d, errors.New("这个文件已经在另一个标签页里打开。")
+			return *d, errors.New(locales.FileAlreadyOpen())
 		}
 	}
 	if err := d.write(path); err != nil {

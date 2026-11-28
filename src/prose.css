@@ -9,13 +9,14 @@
 .tok-definition, .tok-macroName { color: var(--tk-def); }
 .tok-propertyName { color: var(--tk-prop); }
 .tok-deleted, .tok-invalid { color: var(--danger); }
-.cm-source .tok-heading { font-weight: 650; }
-.cm-source .tok-strong { font-weight: 650; }
+.cm-source .tok-heading { font-weight: 500; }
+.cm-source .tok-strong { font-weight: 700; }
 .cm-source .tok-emphasis { font-style: italic; }
 
 /* Rendered Markdown: tables and HTML in the editor, and the printed document. */
 .prose, .cm-block-html, .cm-block-table { line-height: 1.7; overflow-wrap: break-word; }
-:is(.prose, .cm-block-html, .cm-block-table) :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .5em; font-weight: 650; line-height: 1.3; break-after: avoid; }
+:is(.prose, .cm-block-html, .cm-block-table) :is(h1, h2, h3, h4, h5, h6) { margin: 1.4em 0 .5em; font-weight: 500; line-height: 1.3; break-after: avoid; }
+:is(.prose, .cm-block-html, .cm-block-table) :is(strong, b) { font-weight: 700; }
 :is(.prose, .cm-block-html, .cm-block-table) h1 { font-size: 2em; } :is(.prose, .cm-block-html, .cm-block-table) h2 { font-size: 1.5em; } :is(.prose, .cm-block-html, .cm-block-table) h3 { font-size: 1.25em; }
 :is(.prose, .cm-block-html, .cm-block-table) h4 { font-size: 1.1em; } :is(.prose, .cm-block-html, .cm-block-table) h6 { font-size: .9em; color: var(--muted); }
 :is(.prose, .cm-block-html, .cm-block-table) :is(p, ul, ol, pre, table, blockquote, .mermaid) { margin: 0 0 .9em; }
@@ -32,7 +33,7 @@
 :is(.prose, .cm-block-html, .cm-block-table) pre code { padding: 0; background: none; font-size: inherit; }
 :is(.prose, .cm-block-html, .cm-block-table) table { border-collapse: collapse; font-size: .94em; font-variant-numeric: tabular-nums; }
 :is(.prose, .cm-block-html, .cm-block-table) :is(th, td) { padding: 6px 13px; border: 1px solid var(--line); }
-:is(.prose, .cm-block-html, .cm-block-table) th { font-weight: 600; background: var(--code-bg); }
+:is(.prose, .cm-block-html, .cm-block-table) th { font-weight: 500; background: var(--code-bg); }
 .prose li.task { list-style: none; }
 .prose .box { display: inline-block; width: 13px; height: 13px; margin: 0 6px 0 -19px; vertical-align: -1px; border: 1.5px solid var(--faint); border-radius: 3px; }
 .prose .box.checked { border-color: var(--accent); background: var(--accent); box-shadow: inset 0 0 0 2px #fff; }

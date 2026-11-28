@@ -19,6 +19,7 @@ export default defineConfig({
   buildCommand: 'bun run build:web',
   frontendDist: 'dist',
   bindings: 'src/mygo.ts',
+  i18n: { dir: 'locales', source: 'en' },
   out: 'build',
   fileAssociations: [{ ext: ['md', 'markdown'], name: 'Markdown Document', mimeType: 'text/markdown' }],
   macos: { minimumSystemVersion: '13.0' },

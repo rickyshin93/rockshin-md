@@ -7,10 +7,10 @@ import (
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/plugins/updater"
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 func configure() *Host {
-	mygo.App.SetLanguages("zh-Hans")
 	dataDir, err := mygo.App.Path(mygo.PathUserData)
 	if err != nil {
 		log.Fatal(err)
@@ -33,6 +33,7 @@ func configure() *Host {
 		}()
 	})
 	mygo.App.WhenReady(func() {
+		setMenu(host)
 		host.reopen()
 		for _, path := range pending {
 			host.open(host.target(), path)
@@ -47,6 +48,12 @@ func configure() *Host {
 	mygo.App.OnBeforeQuit(host.beforeQuit)
 	mygo.App.OnQuitCanceled(func() { host.quitting.Store(false) })
 
+	mygo.App.OnLocaleChanged(func(string) { setMenu(host) })
+	mygo.Theme.SetSource(host.GetSettings().source())
+	return host
+}
+
+func setMenu(host *Host) {
 	emit := func(action string) func(*mygo.MenuItem, *mygo.Window) {
 		return func(_ *mygo.MenuItem, win *mygo.Window) {
 			if win != nil {
@@ -70,15 +77,15 @@ func configure() *Host {
 		return &mygo.MenuItem{Label: label, Accelerator: accelerator, Click: emit(action)}
 	}
 	headings := []*mygo.MenuItem{}
-	for i, name := range []string{"一级标题", "二级标题", "三级标题", "四级标题", "五级标题", "六级标题"} {
-		headings = append(headings, item(name, fmt.Sprintf("CmdOrCtrl+%d", i+1), fmt.Sprintf("h%d", i+1)))
+	for level := 1; level <= 6; level++ {
+		headings = append(headings, item(locales.HeadingLevel(level), fmt.Sprintf("CmdOrCtrl+%d", level), fmt.Sprintf("h%d", level)))
 	}
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: mygo.App.Name(), Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
-			{Label: "检查更新…", Click: func(*mygo.MenuItem, *mygo.Window) { updater.CheckForUpdates() }},
+			{Label: locales.CheckUpdates(), Click: func(*mygo.MenuItem, *mygo.Window) { updater.CheckForUpdates() }},
 			mygo.Separator(),
-			item("设置…", "CmdOrCtrl+,", "settings"),
+			item(locales.SettingsMenu(), "CmdOrCtrl+,", "settings"),
 			mygo.Separator(),
 			{Role: mygo.RoleServices},
 			mygo.Separator(),
@@ -86,66 +93,66 @@ func configure() *Host {
 			mygo.Separator(),
 			{Role: mygo.RoleQuit},
 		}},
-		{Label: "文件", Submenu: []*mygo.MenuItem{
-			{Label: "新建标签页", Accelerator: "CmdOrCtrl+T", Click: inWindow("new-tab")},
-			{Label: "新建窗口", Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { go host.another() }},
-			{Label: "打开…", Accelerator: "CmdOrCtrl+O", Click: inWindow("open")},
-			item("快速打开…", "CmdOrCtrl+Shift+O", "quick-open"),
+		{Label: locales.Files(), Submenu: []*mygo.MenuItem{
+			{Label: locales.NewTab(), Accelerator: "CmdOrCtrl+T", Click: inWindow("new-tab")},
+			{Label: locales.NewWindow(), Accelerator: "CmdOrCtrl+N", Click: func(*mygo.MenuItem, *mygo.Window) { go host.another() }},
+			{Label: locales.OpenFile(), Accelerator: "CmdOrCtrl+O", Click: inWindow("open")},
+			item(locales.QuickOpen(), "CmdOrCtrl+Shift+O", "quick-open"),
 			{Role: mygo.RoleOpenRecent},
 			mygo.Separator(),
-			item("保存", "CmdOrCtrl+S", "save"),
-			item("另存为…", "CmdOrCtrl+Shift+S", "save-as"),
+			item(locales.Save(), "CmdOrCtrl+S", "save"),
+			item(locales.SaveAs(), "CmdOrCtrl+Shift+S", "save-as"),
 			mygo.Separator(),
-			item("导出 PDF…", "CmdOrCtrl+Shift+E", "export-pdf"),
-			item("导出 HTML…", "", "export-html"),
-			item("打印…", "CmdOrCtrl+P", "print"),
+			item(locales.ExportPdf(), "CmdOrCtrl+Shift+E", "export-pdf"),
+			item(locales.ExportHtml(), "", "export-html"),
+			item(locales.Print(), "CmdOrCtrl+P", "print"),
 			mygo.Separator(),
-			item("清理未引用的图片…", "", "clean-images"),
+			item(locales.CleanImages(), "", "clean-images"),
 			mygo.Separator(),
-			item("关闭标签页", "CmdOrCtrl+W", "close-tab"),
-			item("关闭窗口", "CmdOrCtrl+Shift+W", "close-window"),
+			item(locales.CloseTab(), "CmdOrCtrl+W", "close-tab"),
+			item(locales.CloseWindow(), "CmdOrCtrl+Shift+W", "close-window"),
 		}},
 		{Role: mygo.RoleEditMenu},
-		{Label: "查找", Submenu: []*mygo.MenuItem{
-			item("查找…", "CmdOrCtrl+F", "find"),
-			item("查找和替换…", "CmdOrCtrl+Alt+F", "find"),
-			item("在文件夹中查找…", "CmdOrCtrl+Shift+F", "search"),
+		{Label: locales.Find(), Submenu: []*mygo.MenuItem{
+			item(locales.FindMenu(), "CmdOrCtrl+F", "find"),
+			item(locales.FindReplace(), "CmdOrCtrl+Alt+F", "find"),
+			item(locales.FindFolder(), "CmdOrCtrl+Shift+F", "search"),
 		}},
-		{Label: "段落", Submenu: append(headings,
-			item("正文", "CmdOrCtrl+0", "paragraph"),
+		{Label: locales.Paragraph(), Submenu: append(headings,
+			item(locales.BodyText(), "CmdOrCtrl+0", "paragraph"),
 			mygo.Separator(),
-			item("表格", "CmdOrCtrl+Alt+T", "table"),
-			item("代码块", "CmdOrCtrl+Alt+C", "codeblock"),
-			item("公式块", "CmdOrCtrl+Alt+B", "mathblock"),
-			item("引用", "CmdOrCtrl+Alt+Q", "quote"),
+			item(locales.Table(), "CmdOrCtrl+Alt+T", "table"),
+			item(locales.CodeBlock(), "CmdOrCtrl+Alt+C", "codeblock"),
+			item(locales.MathBlock(), "CmdOrCtrl+Alt+B", "mathblock"),
+			item(locales.Quote(), "CmdOrCtrl+Alt+Q", "quote"),
 			mygo.Separator(),
-			item("有序列表", "CmdOrCtrl+Alt+O", "ol"),
-			item("无序列表", "CmdOrCtrl+Alt+U", "ul"),
-			item("任务列表", "CmdOrCtrl+Alt+X", "task"),
+			item(locales.OrderedList(), "CmdOrCtrl+Alt+O", "ol"),
+			item(locales.UnorderedList(), "CmdOrCtrl+Alt+U", "ul"),
+			item(locales.TaskList(), "CmdOrCtrl+Alt+X", "task"),
 			mygo.Separator(),
-			item("分隔线", "CmdOrCtrl+Alt+-", "hr"),
-			item("目录", "", "toc"),
+			item(locales.Divider(), "CmdOrCtrl+Alt+-", "hr"),
+			item(locales.Toc(), "", "toc"),
 		)},
-		{Label: "格式", Submenu: []*mygo.MenuItem{
-			item("加粗", "CmdOrCtrl+B", "bold"),
-			item("斜体", "CmdOrCtrl+I", "italic"),
-			item("删除线", "CmdOrCtrl+Shift+X", "strike"),
-			item("行内代码", "CmdOrCtrl+E", "code"),
+		{Label: locales.Format(), Submenu: []*mygo.MenuItem{
+			item(locales.Bold(), "CmdOrCtrl+B", "bold"),
+			item(locales.Italic(), "CmdOrCtrl+I", "italic"),
+			item(locales.Strike(), "CmdOrCtrl+Shift+X", "strike"),
+			item(locales.InlineCode(), "CmdOrCtrl+E", "code"),
 			mygo.Separator(),
-			item("链接", "CmdOrCtrl+K", "link"),
-			item("图片…", "CmdOrCtrl+Ctrl+I", "image"),
+			item(locales.Link(), "CmdOrCtrl+K", "link"),
+			item(locales.InsertImage(), "CmdOrCtrl+Ctrl+I", "image"),
 		}},
-		{Label: "视图", Submenu: []*mygo.MenuItem{
-			item("源码模式", "CmdOrCtrl+/", "source"),
-			item("专注模式", "F8", "focus-mode"),
-			item("打字机模式", "F9", "typewriter"),
+		{Label: locales.View(), Submenu: []*mygo.MenuItem{
+			item(locales.SourceMode(), "CmdOrCtrl+/", "source"),
+			item(locales.FocusMode(), "F8", "focus-mode"),
+			item(locales.Typewriter(), "F9", "typewriter"),
 			mygo.Separator(),
-			item("侧边栏", "CmdOrCtrl+Shift+L", "sidebar"),
-			item("文件树", "CmdOrCtrl+Shift+1", "files"),
-			item("大纲", "CmdOrCtrl+Shift+2", "outline"),
+			item(locales.Sidebar(), "CmdOrCtrl+Shift+L", "sidebar"),
+			item(locales.FileTree(), "CmdOrCtrl+Shift+1", "files"),
+			item(locales.Outline(), "CmdOrCtrl+Shift+2", "outline"),
 			mygo.Separator(),
-			item("下一个标签页", "Ctrl+Tab", "next-tab"),
-			item("上一个标签页", "Ctrl+Shift+Tab", "prev-tab"),
+			item(locales.NextTab(), "Ctrl+Tab", "next-tab"),
+			item(locales.PreviousTab(), "Ctrl+Shift+Tab", "prev-tab"),
 			mygo.Separator(),
 			// Cmd+0 is the paragraph command's, as in Typora.
 			{Role: mygo.RoleResetZoom, Accelerator: "CmdOrCtrl+Shift+0"}, {Role: mygo.RoleZoomIn}, {Role: mygo.RoleZoomOut},
@@ -154,8 +161,6 @@ func configure() *Host {
 		}},
 		{Role: mygo.RoleWindowMenu},
 	}))
-	mygo.Theme.SetSource(host.GetSettings().source())
-	return host
 }
 
 func main() {

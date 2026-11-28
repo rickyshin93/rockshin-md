@@ -1,6 +1,8 @@
 import { syntaxTree } from '@codemirror/language';
 import type { EditorState } from '@codemirror/state';
-import { onFileDrop } from 'mygo-runtime';
+import { onFileDrop, onLocaleChange } from 'mygo-runtime';
+import { translateShell } from './i18n';
+import { messages as t } from './locales';
 import { gotoLine, refreshTocs, refreshWidgets } from './blocks';
 import { commands, createEditor, syncMode, toggleSource } from './editor';
 import { buildHTML, preparePrint } from './export';
@@ -37,8 +39,12 @@ interface Tab { state?: EditorState; synced: string; scroll: number }
 const tabs = new Map<number, Tab>();
 let docs: Doc[] = [], active = 0, goActive = 0;
 const doc = () => docs.find((d) => d.id === active);
+// Draft labels are stored in their original form for session compatibility.
+const tabName = (d: Doc) => d.path ? d.name : t.untitled() + d.name.replace(/^未命名/, '');
 
-const { view, newState } = createEditor($('editor'), {
+translateShell();
+
+const { view, newState, refreshLocale } = createEditor($('editor'), {
   onChange() {
     dirty.add(active);
     clearTimeout(pushTimer);
@@ -91,6 +97,7 @@ async function show(id: number) {
   active = id;
   setBaseDir(dirOf(doc()?.path ?? ''));
   view.setState(next.state);
+  if (refreshLocale()) refreshWidgets(view);
   syncMode(view);
   view.requestMeasure({ read() {}, write: () => { view.scrollDOM.scrollTop = next.scroll; } });
   view.focus();
@@ -129,7 +136,7 @@ async function follow(url: string) {
   if (!file) return jump({ anchor: anchor?.replace(/^user-content-/, '') });
   if (!/\.(md|markdown|txt)$/i.test(file)) return;
   const dir = dirOf(doc()?.path ?? '');
-  if (!file.startsWith('/') && !dir) throw Error('先保存文稿，才能打开相对路径的链接。');
+  if (!file.startsWith('/') && !dir) throw Error(t.saveBeforeLink());
   await openAt(file.startsWith('/') ? file : `${dir}/${file}`, anchor === undefined ? undefined : { anchor });
 }
 
@@ -143,11 +150,11 @@ async function imageMenu(pos: number) {
   try { file = decodeURIComponent(file); } catch { /* not percent-encoded */ }
   const local = !/^(https?:|data:|\/\/)/i.test(img.src);
   const action = await Host.popup([
-    { id: '', label: '缩放', submenu: [25, 33, 50, 67, 80, 100].map((z) => ({ id: `zoom:${z}`, label: `${z}%`, checked: img.width === `${z}%` || (z === 100 && !img.width) })) },
+    { id: '', label: t.imageZoom(), submenu: [25, 33, 50, 67, 80, 100].map((z) => ({ id: `zoom:${z}`, label: `${z}%`, checked: img.width === `${z}%` || (z === 100 && !img.width) })) },
     { id: '', label: '' },
-    { id: 'copy', label: '复制图片', disabled: !local }, { id: 'copy-src', label: '复制图片地址' }, { id: 'reveal', label: '在访达中显示', disabled: !local },
+    { id: 'copy', label: t.copyImage(), disabled: !local }, { id: 'copy-src', label: t.copyImageAddress() }, { id: 'reveal', label: t.showInFolder(), disabled: !local },
     { id: '', label: '' },
-    { id: 'delete', label: '删除图片' },
+    { id: 'delete', label: t.deleteImage() },
   ]);
   const replace = (insert: string) => view.dispatch({ changes: { from: pos, to: pos + m[0].length, insert } });
   if (action.startsWith('zoom:')) {
@@ -176,10 +183,12 @@ function chrome() {
   if (ids.join() !== [...row.children].map((el) => (el as HTMLElement).dataset.id).join()) row.replaceChildren(...docs.map(makeTab));
   docs.forEach((d, i) => {
     const tab = row.children[i] as HTMLElement;
-    tab.title = d.path || d.name;
+    const name = tabName(d);
+    tab.title = d.path || name;
     tab.classList.toggle('on', d.id === active);
     tab.classList.toggle('edited', d.edited);
-    tab.firstElementChild!.textContent = d.name;
+    tab.firstElementChild!.textContent = name;
+    (tab.lastElementChild as HTMLElement).title = t.closeTab();
   });
   row.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
@@ -265,8 +274,8 @@ function updateMeta() {
 function showWords() {
   const { from, to } = view.state.selection.main;
   $('words').textContent = from === to
-    ? `${total.toLocaleString()} 字 · 约 ${Math.max(1, Math.round(total / 400))} 分钟`
-    : `已选 ${countWords(view.state.sliceDoc(from, to)).toLocaleString()} / ${total.toLocaleString()} 字`;
+    ? t.wordStatus(total, Math.max(1, Math.round(total / 400)))
+    : t.wordSelection(countWords(view.state.sliceDoc(from, to)), total);
 }
 
 // Images are stored next to the document, so an untitled one is saved first.
@@ -305,12 +314,12 @@ const actions: Record<string, () => unknown> = {
   async 'export-html'() {
     await push();
     const name = doc()?.name ?? '', path = await Host.saveHTML(active, await buildHTML(view.state.sliceDoc(), name.replace(/\.[^.]+$/, '')));
-    if (path) toast(`已导出 ${path.slice(path.lastIndexOf('/') + 1)}，点击在访达中显示`, () => void Host.reveal(path));
+    if (path) toast(t.exported(path.split(/[/\\]/).at(-1)!), () => void Host.reveal(path));
   },
   async 'clean-images'() {
     await push();
     const n = await Host.cleanImages(active, '');
-    toast(n ? `已把 ${n} 张图片移到废纸篓` : '没有未引用的图片');
+    toast(n ? t.imagesRemoved(n) : t.noUnusedImages());
   },
   'new-tab': () => Host.newTab(),
   open: () => Host.openDialog(),
@@ -328,7 +337,7 @@ const actions: Record<string, () => unknown> = {
     await push();
     await preparePrint(view.state.sliceDoc());
     const path = await Host.exportPDF(active);
-    if (path) toast(`已导出 ${path.slice(path.lastIndexOf('/') + 1)}，点击在访达中显示`, () => void Host.reveal(path));
+    if (path) toast(t.exported(path.split(/[/\\]/).at(-1)!), () => void Host.reveal(path));
   },
   async print() {
     await preparePrint(view.state.sliceDoc());
@@ -346,6 +355,17 @@ document.addEventListener('click', (e) => {
 });
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => refreshWidgets(view));
 
+onLocaleChange(() => {
+  translateShell();
+  refreshLocale();
+  refreshWidgets(view);
+  chrome();
+  showWords();
+  sidebar.refresh();
+  palette.refresh();
+  prefs.refresh();
+});
+
 // The preferences are the same in every window: Go tells them all when one changes them.
 applySettings(await Host.getSettings());
 events.settings.on((next) => {
@@ -360,6 +380,6 @@ await apply(await Host.session());
 // What the smoke test drives.
 Object.assign(globalThis, { __app: {
   view, actions, preparePrint, buildHTML, toFragment, Host, activate, follow, id: () => active, settings,
-  tabs: () => ({ names: docs.map((d) => d.name), active: doc()?.name, edited: docs.filter((d) => d.edited).map((d) => d.name) }),
+  tabs: () => ({ names: docs.map(tabName), active: doc() && tabName(doc()!), edited: docs.filter((d) => d.edited).map(tabName) }),
   parsed: () => syntaxTree(view.state).length === view.state.doc.length,
 } });

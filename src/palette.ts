@@ -1,3 +1,4 @@
+import { messages as t } from './locales';
 import { type Entry, Host } from './mygo';
 import { fuzzy } from './util';
 
@@ -19,7 +20,7 @@ export function createPalette(open: (path: string) => void, report: (err: unknow
       row.onmousedown = (e) => { e.preventDefault(); choose(i); };
       return row;
     }));
-    if (!shown.length) list.append(Object.assign(document.createElement('p'), { textContent: files.length ? '没有匹配的文件' : '这个文件夹里没有 Markdown 文件' }));
+    if (!shown.length) list.append(Object.assign(document.createElement('p'), { textContent: files.length ? t.noMatchingFiles() : t.noMarkdownFiles() }));
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
   const close = () => { box.hidden = true; };
@@ -39,9 +40,10 @@ export function createPalette(open: (path: string) => void, report: (err: unknow
   };
 
   return {
+    refresh() { if (!box.hidden) render(); },
     /** Shows the list for a folder. */
     async open(root: string) {
-      if (!root) return report('先保存文稿或在文件树里选一个文件夹。');
+      if (!root) return report(t.chooseOrSave());
       files = await Host.listFiles(root).catch((err) => { report(err); return []; });
       input.value = '';
       at = 0;

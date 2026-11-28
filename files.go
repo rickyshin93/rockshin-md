@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
+	"github.com/rickyshin93/rockshin-md/locales"
 )
 
 const (
@@ -133,13 +134,13 @@ func unused(dir, base, ext string) string {
 
 // CreateFile makes an empty document in a folder of the file tree.
 func (h *Host) CreateFile(dir string) (string, error) {
-	path := unused(dir, "未命名", ".md")
+	path := unused(dir, locales.Untitled(), ".md")
 	return path, os.WriteFile(path, nil, 0o644)
 }
 
 // CreateFolder makes a folder in a folder of the file tree.
 func (h *Host) CreateFolder(dir string) (string, error) {
-	path := unused(dir, "新建文件夹", "")
+	path := unused(dir, locales.NewFolder(), "")
 	return path, os.Mkdir(path, 0o755)
 }
 
@@ -148,7 +149,7 @@ func (h *Host) CreateFolder(dir string) (string, error) {
 func renamePath(path, name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/:") {
-		return "", errors.New("名称不能为空，也不能包含 / 或 :。")
+		return "", errors.New(locales.InvalidName())
 	}
 	if info, err := os.Stat(path); err == nil && !info.IsDir() && filepath.Ext(name) == "" {
 		name += filepath.Ext(path)
@@ -158,7 +159,7 @@ func renamePath(path, name string) (string, error) {
 		return path, nil
 	}
 	if _, err := os.Lstat(next); err == nil && !strings.EqualFold(next, path) {
-		return "", errors.New("已经有一个叫「" + name + "」的项目。")
+		return "", errors.New(locales.NameTaken(name))
 	}
 	return next, os.Rename(path, next)
 }
@@ -181,8 +182,8 @@ func (h *Host) RenamePath(path, name string) (string, error) {
 func (h *Host) TrashPath(ctx context.Context, path string) (bool, error) {
 	win := mygo.CallerWindow(ctx)
 	res, _ := mygo.Dialog.Message(mygo.MessageOptions{
-		Parent: win, Type: mygo.MessageWarning, Message: "要把「" + filepath.Base(path) + "」移到废纸篓吗？",
-		Buttons: []string{"移到废纸篓", "取消"}, CancelButton: 1, DestructiveButtons: []int{0},
+		Parent: win, Type: mygo.MessageWarning, Message: locales.TrashConfirm(filepath.Base(path)),
+		Buttons: []string{locales.Trash(), locales.Cancel()}, CancelButton: 1, DestructiveButtons: []int{0},
 	})
 	if res.Button != 0 {
 		return false, nil
@@ -247,7 +248,7 @@ func (h *Host) Popup(ctx context.Context, entries []MenuEntry) string {
 // SaveHTML asks where to save a document exported as a web page, and
 // writes it there. It returns the file, or "" when the user canceled.
 func (h *Host) SaveHTML(ctx context.Context, id int, html string) (string, error) {
-	name := "未命名.html"
+	name := locales.Untitled() + ".html"
 	if d, ok := h.store.Get(id); ok {
 		name = strings.TrimSuffix(d.Name, filepath.Ext(d.Name)) + ".html"
 		if d.Path != "" {

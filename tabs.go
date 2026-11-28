@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,7 +14,16 @@ import (
 	"github.com/egoist/mygo"
 
 	"github.com/rickyshin93/rockshin-md/internal/windowchrome"
+	"github.com/rickyshin93/rockshin-md/locales"
 )
+
+// displayName localizes the existing draft labels without changing session files or named documents.
+func displayName(doc Doc) string {
+	if doc.Path == "" {
+		return locales.Untitled() + strings.TrimPrefix(doc.Name, "未命名")
+	}
+	return doc.Name
+}
 
 // TabState is what a window shows of its tabs.
 type TabState struct {
@@ -291,7 +301,7 @@ func (h *Host) saveAs(win *mygo.Window, id int) error {
 	}
 	name := doc.Path
 	if name == "" {
-		name = doc.Name + ".md"
+		name = displayName(doc) + ".md"
 	}
 	path, err := mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: win, DefaultPath: name, Filters: docFilters})
 	if err != nil {
@@ -328,7 +338,7 @@ func (h *Host) settle(win *mygo.Window, id int, keep bool) bool {
 			h.store.Save(id, false)
 			return true
 		}
-		switch ask("要保存「"+doc.Name+"」吗？", "不保存的话，这个新文稿的内容会丢失。", "保存…", "取消", "不保存") {
+		switch ask(locales.SaveUntitled(displayName(doc)), locales.SaveNewBeforeClosing(), locales.SavePrompt(), locales.Cancel(), locales.Discard()) {
 		case 0:
 			return h.saveAs(win, id) == nil
 		case 2:
@@ -337,7 +347,7 @@ func (h *Host) settle(win *mygo.Window, id int, keep bool) bool {
 		return false
 	}
 	if doc.Edited && !h.GetSettings().Autosave {
-		switch ask("要保存对「"+doc.Name+"」的更改吗？", "不保存的话，这些更改会丢失。", "保存", "取消", "不保存") {
+		switch ask(locales.SaveEdited(displayName(doc)), locales.SaveBeforeClosing(), locales.Save(), locales.Cancel(), locales.Discard()) {
 		case 2:
 			return true
 		case 1:
@@ -346,7 +356,7 @@ func (h *Host) settle(win *mygo.Window, id int, keep bool) bool {
 	}
 	err := h.save(id, false)
 	if errors.Is(err, errConflict) {
-		switch ask("「"+doc.Name+"」已被其他应用修改或删除。", "保留你的内容会覆盖磁盘上的文件。", "保留我的", "取消", "放弃我的修改") {
+		switch ask(locales.ConflictTitle(displayName(doc)), locales.ConflictSaveDetail(), locales.KeepMine(), locales.Cancel(), locales.DiscardChanges()) {
 		case 0:
 			err = h.save(id, true)
 		case 2:
@@ -356,7 +366,7 @@ func (h *Host) settle(win *mygo.Window, id int, keep bool) bool {
 		}
 	}
 	if err != nil {
-		mygo.Dialog.Error("无法保存「"+doc.Name+"」", err.Error())
+		mygo.Dialog.Error(locales.SaveFailed(displayName(doc)), err.Error())
 	}
 	return err == nil
 }

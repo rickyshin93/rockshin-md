@@ -1,3 +1,4 @@
+import { messages as t } from './locales';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { forceParsing, syntaxHighlighting, syntaxTree } from '@codemirror/language';
@@ -127,7 +128,7 @@ export const commands: Record<string, Command> = {
   ol: mark(/^\s*\d+[.)] /, (i) => `${i + 1}. `),
   task: mark(/^\s*[-*+] \[[ xX]\] /, () => '- [ ] '),
   // The cursor ends below the table, which is then shown as one, ready to be filled in.
-  table: block('| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n'),
+  table: (view: EditorView) => block(`| ${t.columnTitle(1)} | ${t.columnTitle(2)} |\n| --- | --- |\n|  |  |\n`)(view),
   codeblock: block('```\n\n```', 3),
   mathblock: block('$$\n\n$$', 3),
   hr: block('---\n'),
@@ -162,12 +163,17 @@ const focusMode = ViewPlugin.fromClass(class {
   }
 }, { decorations: (v) => v.decorations });
 
-// The search panel in Chinese.
-const phrases = EditorState.phrases.of({
-  Find: '查找', Replace: '替换为', next: '下一个', previous: '上一个', all: '全选', 'match case': '区分大小写', regexp: '正则',
-  'by word': '全词', replace: '替换', 'replace all': '全部替换', close: '关闭', 'current match': '当前匹配',
-  'replaced $ matches': '已替换 $ 处', 'replaced match on line $': '已替换第 $ 行的匹配', 'on line': '位于行',
-});
+// CodeMirror reads these phrases when constructing its search panel.
+const editorMessages = () => [
+  placeholder(t.startWriting()),
+  EditorState.phrases.of({
+    Find: t.find(), Replace: t.replaceWith(), next: t.searchNext(), previous: t.searchPrevious(),
+    all: t.searchAll(), 'match case': t.searchMatchCase(), regexp: t.searchRegex(),
+    'by word': t.searchWholeWord(), replace: t.replace(), 'replace all': t.replaceAll(), close: t.close(),
+    'current match': t.searchCurrent(), 'replaced $ matches': t.searchReplaced(),
+    'replaced match on line $': t.searchReplacedLine(), 'on line': t.searchOnLine(),
+  }),
+];
 
 /** Returns the target of the link at a position, if there is one. */
 function linkAt(state: EditorState, pos: number): string | undefined {
@@ -189,11 +195,12 @@ export interface EditorOptions {
  * document, each with its own text, history and selection.
  */
 export function createEditor(parent: HTMLElement, opts: EditorOptions) {
+  const language = new Compartment();
+  let currentLocale = document.documentElement.lang, labels = editorMessages();
   const extensions = [
       history(), dropCursor(), search({ top: true }), EditorView.lineWrapping,
-      placeholder('开始写作…'),
       EditorView.contentAttributes.of(() => ({ spellcheck: String(settings.spellcheck), autocorrect: 'off', autocapitalize: 'off' })),
-      phrases, focusMode,
+      focusMode,
       markdown({ base: markdownLanguage, codeLanguages: languages, extensions: extraSyntax }),
       parseAll,
       syntaxHighlighting(classHighlighter),
@@ -240,7 +247,7 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions) {
   const newState = (text: string) => EditorState.create({
     doc: text,
     // A file with Windows line ends keeps them.
-    extensions: [text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [], extensions],
+    extensions: [text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [], extensions, language.of(labels)],
   });
   const view = new EditorView({ parent, state: newState('') });
   // The width of a character of a list's prefix, which hanging indents are counted in.
@@ -249,5 +256,15 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions) {
   view.dom.append(probe);
   view.dom.style.setProperty('--ch', `${probe.getBoundingClientRect().width / 20}px`);
   probe.remove();
-  return { view, newState };
+  function refreshLocale() {
+    const next = document.documentElement.lang;
+    if (next !== currentLocale) {
+      currentLocale = next;
+      labels = editorMessages();
+    }
+    if (language.get(view.state) === labels) return false;
+    view.dispatch({ effects: language.reconfigure(labels) });
+    return true;
+  }
+  return { view, newState, refreshLocale };
 }

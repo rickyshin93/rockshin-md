@@ -12,7 +12,7 @@ A free, open-source desktop Markdown editor for writing with live formatting. Yo
 - Export PDF or a single HTML file. HTML with math references the KaTeX stylesheet online.
 - Restore untitled drafts after closing the app. Automatic saving is enabled by default for named files.
 
-The app interface is in Simplified Chinese. The app does not require an account or upload documents. Update checks connect to GitHub, and remote images and links use their own destinations.
+The interface follows the system language by default. In **Settings → Language**, you can choose English or Simplified Chinese. The app does not require an account or upload documents. Update checks connect to GitHub, and remote images and links use their own destinations.
 
 ## Install
 
@@ -27,7 +27,7 @@ The first public release has a new app identity. If you used a **New Markdown** 
 
 ## Updates
 
-Rockshin MD checks for updates after launch and daily while it runs. Choose **Rockshin MD → 检查更新…** to check manually. MyGo verifies update archives with the app's embedded Ed25519 public key before installation. It prompts before installing by default. Keep a writable installation for in-app updates.
+Rockshin MD checks for updates after launch and daily while it runs. Choose **Rockshin MD → Check for Updates…** to check manually. MyGo verifies update archives with the app's embedded Ed25519 public key before installation. It prompts before installing by default. Keep a writable installation for in-app updates.
 
 ## Build from source
 

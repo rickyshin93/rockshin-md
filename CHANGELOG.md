@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.2
+
+- Added English and Simplified Chinese. The interface follows the system language by default, and Settings → Language changes it across open windows.
+- Fixed bold text that could look identical to the surrounding heading. Preview, source highlighting, PDF and HTML use distinct weights.
+- Updated the English website with a screenshot of the English interface.
+
 ## 0.0.1
 
 - First public release of Rockshin MD for Apple Silicon Macs and Windows x64.

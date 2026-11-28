@@ -1,10 +1,13 @@
-import { Host, type Settings } from './mygo';
+import { messages as t } from './locales';
+import { events, Host, type Settings } from './mygo';
 import { settings } from './settings';
 
 /** The settings dialog: every change is sent to Go at once, which tells all windows. */
 export function createPrefs(report: (err: unknown) => void) {
   const dialog = document.getElementById('prefs') as HTMLDialogElement, form = dialog.querySelector('form')!;
   const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
+  const language = form.elements.namedItem('language') as HTMLSelectElement;
+  events.language.on((choice) => { language.value = choice; });
   let width = 860; // the line width to go back to from filling the window
 
   function fill() {
@@ -18,10 +21,14 @@ export function createPrefs(report: (err: unknown) => void) {
     // Paper and graphite are of one appearance.
     field('appearance').disabled = settings.theme === 'paper' || settings.theme === 'graphite';
     (field('fontSize').nextElementSibling as HTMLOutputElement).value = `${settings.fontSize} px`;
-    (field('lineWidth').nextElementSibling as HTMLOutputElement).value = settings.lineWidth ? `${settings.lineWidth} px` : '铺满';
+    (field('lineWidth').nextElementSibling as HTMLOutputElement).value = settings.lineWidth ? `${settings.lineWidth} px` : t.filledWidth();
   }
 
-  form.addEventListener('input', () => {
+  form.addEventListener('input', (event) => {
+    if (event.target === language) {
+      void Host.setLanguage(language.value).catch(report);
+      return;
+    }
     const next: Settings = {
       theme: field('theme').value, appearance: field('appearance').value, imageDir: field('imageDir').value,
       fontSize: Number(field('fontSize').value), lineWidth: field('fullWidth').checked ? 0 : Number(field('lineWidth').value),
@@ -33,7 +40,11 @@ export function createPrefs(report: (err: unknown) => void) {
   document.getElementById('prefs-css')!.onclick = () => void Host.editCustomCSS().catch(report);
 
   return {
-    open() { fill(); dialog.showModal(); },
+    open() {
+      fill();
+      dialog.showModal();
+      void Host.language().then((choice) => { language.value = choice; }, report);
+    },
     /** The settings changed, here or in another window. */
     refresh() { if (dialog.open) fill(); },
   };
