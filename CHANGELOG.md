@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.3
+
+- Tabs shrink as the window fills. Once they reach their minimum width, scroll horizontally with a trackpad or roll the mouse wheel over the tab bar.
+- Opening or switching tabs and resizing the window bring the active tab into view. Editing preserves the tab bar's scroll position.
+
 ## 0.0.2
 
 - Added English and Simplified Chinese. The interface follows the system language by default, and Settings → Language changes it across open windows.

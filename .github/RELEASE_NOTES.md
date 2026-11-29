@@ -1,17 +1,17 @@
-This patch adds English and Simplified Chinese, improves bold text in headings, and updates the English website screenshot.
+This patch makes it easier to find and switch between tabs when many files are open.
 
-- Rockshin MD follows the system language by default. Choose English or Simplified Chinese in **Settings → Language** to switch all open windows.
-- Bold Markdown now has a distinct weight in headings, with corresponding styles in source mode and PDF/HTML output.
+- Tabs shrink to fit the window. When they reach their minimum width, swipe horizontally on a trackpad or use the mouse wheel over the tab bar.
+- Opening or switching tabs and resizing the window bring the active tab into view. Editing preserves the tab bar's scroll position.
 - Existing installations can update from **Rockshin MD → Check for Updates…**.
 
 ### 中文
 
-- 新增简体中文与英文界面。默认跟随系统，也可以在「设置 → 语言」切换，已打开的窗口会同步更新。
-- 修复标题里的粗体与普通标题文字看起来相同的问题，并统一源码模式和 PDF／HTML 导出的字重。
-- 英文官网换成原生英文界面截图。
+- 标签随窗口宽度缩窄。放不下时，可以用触控板横滑，或将鼠标移到标签栏上滚动。
+- 新建、切换标签或调整窗口宽度时会自动露出当前标签。编辑文档时保留标签栏的滚动位置。
+- 已安装的版本可通过「Rockshin MD → 检查更新」升级。
 
 ### Downloads
 
-- **Apple Silicon Mac, macOS 13+:** `rockshin-md-0.0.2-arm64.dmg`
-- **Windows x64 with WebView2:** `rockshin-md-setup-0.0.2-amd64.exe`
+- **Apple Silicon Mac, macOS 13+** `rockshin-md-0.0.3-arm64.dmg`
+- **Windows x64 with WebView2** `rockshin-md-setup-0.0.3-amd64.exe`
 - Verify downloads with `SHA256SUMS.txt`. The macOS app is ad-hoc signed and has no Apple notarization. The Windows installer has no Authenticode signature. MyGo verifies the update archives with the app's Ed25519 public key.

@@ -172,6 +172,27 @@ async function imageMenu(pos: number) {
 }
 view.dom.addEventListener('image-menu', (e) => void imageMenu((e as CustomEvent<number>).detail).catch(report));
 
+const tabStrip = $('tabs');
+
+function revealActiveTab() {
+  const selected = tabStrip.querySelector('.on');
+  if (!selected) return;
+  const tab = selected.getBoundingClientRect(), strip = tabStrip.getBoundingClientRect();
+  if (tab.left < strip.left) tabStrip.scrollLeft += tab.left - strip.left;
+  else if (tab.right > strip.right) tabStrip.scrollLeft += tab.right - strip.right;
+}
+
+new ResizeObserver(revealActiveTab).observe(tabStrip);
+tabStrip.addEventListener('wheel', (event) => {
+  // Trackpads already scroll horizontally. Map a vertical mouse wheel only when the tabs overflow.
+  const { deltaMode, deltaX, deltaY, ctrlKey, metaKey } = event;
+  if (deltaX || !deltaY || ctrlKey || metaKey || tabStrip.scrollWidth <= tabStrip.clientWidth) return;
+  const unit = deltaMode === WheelEvent.DOM_DELTA_LINE ? tabStrip.clientHeight
+    : deltaMode === WheelEvent.DOM_DELTA_PAGE ? tabStrip.clientWidth : 1;
+  event.preventDefault();
+  tabStrip.scrollLeft += deltaY * unit;
+}, { passive: false });
+
 // What surrounds the editor follows the active document.
 function chrome() {
   const d = doc();
@@ -179,10 +200,12 @@ function chrome() {
   sidebar.setPath(d?.path ?? '');
   // The tabs are made anew only when there are others: one being pressed must stay, or a drag
   // that starts with the press has nothing to drag.
-  const row = $('tabs'), ids = docs.map((d) => String(d.id));
-  if (ids.join() !== [...row.children].map((el) => (el as HTMLElement).dataset.id).join()) row.replaceChildren(...docs.map(makeTab));
+  const previousActive = tabStrip.querySelector<HTMLElement>('.on')?.dataset.id;
+  const ids = docs.map((d) => String(d.id));
+  const tabsChanged = ids.join() !== [...tabStrip.children].map((el) => (el as HTMLElement).dataset.id).join();
+  if (tabsChanged) tabStrip.replaceChildren(...docs.map(makeTab));
   docs.forEach((d, i) => {
-    const tab = row.children[i] as HTMLElement;
+    const tab = tabStrip.children[i] as HTMLElement;
     const name = tabName(d);
     tab.title = d.path || name;
     tab.classList.toggle('on', d.id === active);
@@ -190,7 +213,7 @@ function chrome() {
     tab.firstElementChild!.textContent = name;
     (tab.lastElementChild as HTMLElement).title = t.closeTab();
   });
-  row.querySelector('.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (tabsChanged || previousActive !== String(active)) revealActiveTab();
 }
 
 function makeTab({ id }: Doc) {

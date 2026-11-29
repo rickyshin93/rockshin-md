@@ -2,7 +2,7 @@
 
 > Rockshin MD is a free, open-source desktop Markdown editor licensed under MIT. It opens and saves plain Markdown files locally and uses GitHub Releases for signed updates.
 
-- Current release: v0.0.2.
+- Current release: v0.0.3.
 - Platforms: macOS 13 or later on Apple Silicon, and Windows x64 with WebView2.
 - Editing: live formatting, source mode, tabs, a folder tree, outline, find and replace.
 - Rendering: Mermaid diagrams, math, tables, footnotes, and local images. Export PDF or standalone HTML.
@@ -13,6 +13,6 @@
 - [English website](https://rickyshin93.github.io/rockshin-md/)
 - [中文官网](https://rickyshin93.github.io/rockshin-md/zh/)
 - [Source and build instructions](https://github.com/rickyshin93/rockshin-md)
-- [Official release and SHA-256 checksums](https://github.com/rickyshin93/rockshin-md/releases/tag/v0.0.2)
-- [Apple Silicon DMG](https://github.com/rickyshin93/rockshin-md/releases/download/v0.0.2/rockshin-md-0.0.2-arm64.dmg)
-- [Windows x64 installer](https://github.com/rickyshin93/rockshin-md/releases/download/v0.0.2/rockshin-md-setup-0.0.2-amd64.exe)
+- [Official release and SHA-256 checksums](https://github.com/rickyshin93/rockshin-md/releases/tag/v0.0.3)
+- [Apple Silicon DMG](https://github.com/rickyshin93/rockshin-md/releases/download/v0.0.3/rockshin-md-0.0.3-arm64.dmg)
+- [Windows x64 installer](https://github.com/rickyshin93/rockshin-md/releases/download/v0.0.3/rockshin-md-setup-0.0.3-amd64.exe)

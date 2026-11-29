@@ -433,3 +433,64 @@ document.getElementById('side-toggle').click(); document.querySelector('#side-ta
 		os.WriteFile(filepath.Join(smokeDir, "window-dark.png"), png, 0o644)
 	}
 }
+
+func TestSmokeTabOverflow(t *testing.T) {
+	page := smokeWin.Page()
+	height := smokeWin.Bounds().Height
+	smokeWin.SetSize(760, height)
+	if _, err := page.Eval(`
+const wait = async (what, condition) => {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) return;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  throw Error(what);
+};
+await wait('app', () => globalThis.__app);
+const app = globalThis.__app, strip = document.getElementById('tabs');
+const newTab = document.getElementById('new-tab');
+const addTabs = async (count) => {
+  while (strip.children.length < count) {
+    const before = strip.children.length;
+    newTab.click();
+    await wait('new tab is active', () => strip.children.length > before && strip.lastElementChild.matches('.on'));
+  }
+};
+await wait('window reached 760 px', () => innerWidth === 760);
+await addTabs(4);
+if (strip.scrollWidth !== strip.clientWidth || strip.lastElementChild.offsetWidth >= 180) throw Error('tabs should shrink before overflowing');
+await addTabs(14);
+const lastTabVisible = () => strip.lastElementChild.getBoundingClientRect().right <= strip.getBoundingClientRect().right + 1;
+const button = newTab.getBoundingClientRect();
+if (strip.scrollWidth <= strip.clientWidth || !lastTabVisible()) throw Error('opening tabs should overflow and reveal the latest tab');
+if (innerWidth - button.right < 95 || !newTab.contains(document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2))) throw Error('overflow should leave room for the new-tab button and window drag area');
+const wheel = (deltaY) => strip.dispatchEvent(new WheelEvent('wheel', { deltaY, bubbles: true, cancelable: true }));
+wheel(-strip.scrollWidth);
+if (strip.scrollLeft > 1) throw Error('the mouse wheel should scroll left to the first tab');
+app.view.dispatch({ changes: { from: 0, insert: 'Tab overflow smoke test' } });
+await wait('tab becomes edited', () => strip.lastElementChild.matches('.edited'));
+if (strip.scrollLeft > 1) throw Error('editing snapped the strip back to the active tab');
+wheel(strip.scrollWidth);
+if (!lastTabVisible()) throw Error('the mouse wheel should scroll right to the last tab');
+app.activate(Number(strip.firstElementChild.dataset.id));
+await wait('switching to the first tab reveals it', () => strip.firstElementChild.matches('.on') && strip.scrollLeft <= 1);
+app.activate(Number(strip.lastElementChild.dataset.id));
+await wait('switching to the last tab reveals it', () => strip.lastElementChild.matches('.on') && lastTabVisible());
+`); err != nil {
+		t.Fatal(err)
+	}
+	smokeWin.SetSize(480, height)
+	if _, err := page.Eval(`
+const strip = document.getElementById('tabs');
+for (let i = 0; i < 200; i++) {
+  if (innerWidth === 480 && strip.lastElementChild.getBoundingClientRect().right <= strip.getBoundingClientRect().right + 1) return;
+  await new Promise(r => setTimeout(r, 25));
+}
+throw Error('narrowing the window should reveal the active tab');
+`); err != nil {
+		t.Fatal(err)
+	}
+	if png, err := smokeWin.CapturePage(); err == nil {
+		os.WriteFile(filepath.Join(smokeDir, "window-tab-overflow.png"), png, 0o644)
+	}
+}
