@@ -182,7 +182,17 @@ function revealActiveTab() {
   else if (tab.right > strip.right) tabStrip.scrollLeft += tab.right - strip.right;
 }
 
-new ResizeObserver(revealActiveTab).observe(tabStrip);
+function markClippedName(label: Element) {
+  label.classList.toggle('clipped', label.scrollWidth > label.clientWidth);
+}
+
+const tabLayout = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    if (target === tabStrip) revealActiveTab();
+    else markClippedName(target);
+  }
+});
+tabLayout.observe(tabStrip);
 tabStrip.addEventListener('wheel', (event) => {
   // Trackpads already scroll horizontally. Map a vertical mouse wheel only when the tabs overflow.
   const { deltaMode, deltaX, deltaY, ctrlKey, metaKey } = event;
@@ -203,14 +213,22 @@ function chrome() {
   const previousActive = tabStrip.querySelector<HTMLElement>('.on')?.dataset.id;
   const ids = docs.map((d) => String(d.id));
   const tabsChanged = ids.join() !== [...tabStrip.children].map((el) => (el as HTMLElement).dataset.id).join();
-  if (tabsChanged) tabStrip.replaceChildren(...docs.map(makeTab));
+  if (tabsChanged) {
+    for (const tab of tabStrip.children) tabLayout.unobserve(tab.firstElementChild!);
+    tabStrip.replaceChildren(...docs.map(makeTab));
+  }
   docs.forEach((d, i) => {
     const tab = tabStrip.children[i] as HTMLElement;
     const name = tabName(d);
     tab.title = d.path || name;
     tab.classList.toggle('on', d.id === active);
     tab.classList.toggle('edited', d.edited);
-    tab.firstElementChild!.textContent = name;
+    tab.classList.toggle('draft', !d.path);
+    const label = tab.firstElementChild!;
+    if (label.textContent !== name) {
+      label.textContent = name;
+      if (!tabsChanged) queueMicrotask(() => markClippedName(label));
+    }
     (tab.lastElementChild as HTMLElement).title = t.closeTab();
   });
   if (tabsChanged || previousActive !== String(active)) revealActiveTab();
@@ -219,7 +237,9 @@ function chrome() {
 function makeTab({ id }: Doc) {
   const tab = Object.assign(document.createElement('div'), { className: 'tab', draggable: true });
   tab.dataset.id = String(id);
-  tab.append(Object.assign(document.createElement('span'), { className: 'name' }), Object.assign(document.createElement('span'), { className: 'close' }));
+  const label = Object.assign(document.createElement('span'), { className: 'name' });
+  tab.append(label, Object.assign(document.createElement('span'), { className: 'close' }));
+  tabLayout.observe(label);
   tab.onmousedown = (e) => {
     if (e.button === 1 || (e.target as Element).className === 'close') { e.preventDefault(); void closeTab(id).catch(report); }
     else if (e.button === 0) activate(id);

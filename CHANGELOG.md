@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.4
+
+- Refined the tab bar with subtle separators, distinct icons for files and drafts, and a clearer active tab.
+- Long titles fade only when clipped. Close controls appear on the active or hovered tab, and unsaved changes still show a dot.
+
 ## 0.0.3
 
 - Tabs shrink as the window fills. Once they reach their minimum width, scroll horizontally with a trackpad or roll the mouse wheel over the tab bar.

@@ -1,17 +1,17 @@
-This patch makes it easier to find and switch between tabs when many files are open.
+This patch refines the tab bar so open files and drafts are easier to scan.
 
-- Tabs shrink to fit the window. When they reach their minimum width, swipe horizontally on a trackpad or use the mouse wheel over the tab bar.
-- Opening or switching tabs and resizing the window bring the active tab into view. Editing preserves the tab bar's scroll position.
+- Inactive tabs have subtle separators. Files and drafts have distinct icons, and the active tab is easier to spot.
+- Long titles fade only when clipped. Close controls appear on the active or hovered tab, and unsaved changes still show a dot.
 - Existing installations can update from **Rockshin MD → Check for Updates…**.
 
 ### 中文
 
-- 标签随窗口宽度缩窄。放不下时，可以用触控板横滑，或将鼠标移到标签栏上滚动。
-- 新建、切换标签或调整窗口宽度时会自动露出当前标签。编辑文档时保留标签栏的滚动位置。
+- 非活动标签之间加了细分隔线。文件和草稿使用不同图标，当前标签更容易辨认。
+- 标题只在放不下时渐隐。选中或悬停时显示关闭按钮，未保存的标签保留圆点提示。
 - 已安装的版本可通过「Rockshin MD → 检查更新」升级。
 
 ### Downloads
 
-- **Apple Silicon Mac, macOS 13+** `rockshin-md-0.0.3-arm64.dmg`
-- **Windows x64 with WebView2** `rockshin-md-setup-0.0.3-amd64.exe`
+- **Apple Silicon Mac, macOS 13+** `rockshin-md-0.0.4-arm64.dmg`
+- **Windows x64 with WebView2** `rockshin-md-setup-0.0.4-amd64.exe`
 - Verify downloads with `SHA256SUMS.txt`. The macOS app is ad-hoc signed and has no Apple notarization. The Windows installer has no Authenticode signature. MyGo verifies the update archives with the app's Ed25519 public key.

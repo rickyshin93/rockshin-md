@@ -436,9 +436,15 @@ document.getElementById('side-toggle').click(); document.querySelector('#side-ta
 
 func TestSmokeTabOverflow(t *testing.T) {
 	page := smokeWin.Page()
+	longName := "Quarterly planning notes and follow-up items.md"
+	longPath := filepath.Join(t.TempDir(), longName)
+	if err := os.WriteFile(longPath, []byte("# Planning notes\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mygo.Theme.SetSource(mygo.ThemeLight)
 	height := smokeWin.Bounds().Height
 	smokeWin.SetSize(760, height)
-	if _, err := page.Eval(`
+	if _, err := page.Eval(fmt.Sprintf("const longPath = %q, longName = %q;\n", longPath, longName) + `
 const wait = async (what, condition) => {
   for (let i = 0; i < 200; i++) {
     if (condition()) return;
@@ -457,9 +463,19 @@ const addTabs = async (count) => {
   }
 };
 await wait('window reached 760 px', () => innerWidth === 760);
+await app.Host.openPath(longPath);
+await wait('long filename opens', () => app.tabs().active === longName);
 await addTabs(4);
 if (strip.scrollWidth !== strip.clientWidth || strip.lastElementChild.offsetWidth >= 180) throw Error('tabs should shrink before overflowing');
 await addTabs(14);
+const fileTab = [...strip.children].find(tab => tab.textContent === longName);
+const filename = fileTab.querySelector('.name');
+if (fileTab.matches('.draft') || !strip.lastElementChild.matches('.draft')) throw Error('file and draft tabs should use distinct icons');
+await wait('long title fades when clipped', () => filename.scrollWidth > filename.clientWidth && getComputedStyle(filename).maskImage.includes('linear-gradient'));
+if (getComputedStyle(strip.lastElementChild.querySelector('.name')).maskImage !== 'none') throw Error('a short title should remain fully visible');
+const inactivePair = strip.querySelector('.tab:not(.on, :hover):has(+ .tab:not(.on, :hover))');
+if (!inactivePair || getComputedStyle(inactivePair, '::after').content === 'none') throw Error('inactive tabs should have separators');
+if (getComputedStyle(inactivePair.querySelector('.close')).display !== 'none' || getComputedStyle(strip.lastElementChild.querySelector('.close')).display === 'none') throw Error('the close control should be visible on the active tab');
 const lastTabVisible = () => strip.lastElementChild.getBoundingClientRect().right <= strip.getBoundingClientRect().right + 1;
 const button = newTab.getBoundingClientRect();
 if (strip.scrollWidth <= strip.clientWidth || !lastTabVisible()) throw Error('opening tabs should overflow and reveal the latest tab');
@@ -476,17 +492,25 @@ app.activate(Number(strip.firstElementChild.dataset.id));
 await wait('switching to the first tab reveals it', () => strip.firstElementChild.matches('.on') && strip.scrollLeft <= 1);
 app.activate(Number(strip.lastElementChild.dataset.id));
 await wait('switching to the last tab reveals it', () => strip.lastElementChild.matches('.on') && lastTabVisible());
+await addTabs(15);
+await app.Host.moveTab(Number(fileTab.dataset.id), strip.children.length - 3);
+await wait('long filename is near the active tab', () => strip.lastElementChild.previousElementSibling.previousElementSibling.textContent === longName && lastTabVisible());
 `); err != nil {
 		t.Fatal(err)
 	}
+	if png, err := smokeWin.CapturePage(); err == nil {
+		os.WriteFile(filepath.Join(smokeDir, "window-tab-detail.png"), png, 0o644)
+	}
 	smokeWin.SetSize(480, height)
 	if _, err := page.Eval(`
-const strip = document.getElementById('tabs');
+const app = globalThis.__app, strip = document.getElementById('tabs');
+await app.Host.setSettings({ ...app.settings, theme: 'graphite' });
+const rightOverhang = () => strip.lastElementChild.getBoundingClientRect().right - strip.getBoundingClientRect().right;
 for (let i = 0; i < 200; i++) {
-  if (innerWidth === 480 && strip.lastElementChild.getBoundingClientRect().right <= strip.getBoundingClientRect().right + 1) return;
+  if (innerWidth === 480 && document.documentElement.dataset.theme === 'graphite' && rightOverhang() <= 1) return;
   await new Promise(r => setTimeout(r, 25));
 }
-throw Error('narrowing the window should reveal the active tab');
+throw Error('narrowing the window should reveal the active tab: ' + JSON.stringify({ width: innerWidth, theme: document.documentElement.dataset.theme, rightOverhang: rightOverhang() }));
 `); err != nil {
 		t.Fatal(err)
 	}
