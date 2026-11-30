@@ -48,15 +48,25 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - run: bun run test
-      - name: Build installer and signed update
+      - name: Check release version and update key
+        if: startsWith(github.ref, 'refs/tags/')
+        env:
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
+          test -n "$MYGO_UPDATER_PRIVATE_KEY" || { echo 'Missing update signing key' >&2; exit 1; }
+      - name: Build installer
+        if: runner.os != 'macOS' || !startsWith(github.ref, 'refs/tags/')
         env:
           MYGO_UPDATER_PRIVATE_KEY: ${{ startsWith(github.ref, 'refs/tags/') && secrets.MYGO_UPDATER_PRIVATE_KEY || '' }}
-        run: |
-          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            test "$GITHUB_REF_NAME" = "v$(bun -p 'require("./package.json").version')"
-            test -n "$MYGO_UPDATER_PRIVATE_KEY" || { echo 'Missing update signing key' >&2; exit 1; }
-          fi
-          bun run build -platform "${{ matrix.platform }}"
+        run: bun run build -platform "${{ matrix.platform }}"
+      - name: Build signed macOS installer and update
+        if: runner.os == 'macOS' && startsWith(github.ref, 'refs/tags/')
+        env:
+          MACOS_RELEASE_P12: ${{ secrets.MACOS_RELEASE_P12 }}
+          MACOS_RELEASE_P12_PASSWORD: ${{ secrets.MACOS_RELEASE_P12_PASSWORD }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: bash scripts/build-macos-release.sh "${{ matrix.platform }}"
       - run: git diff --exit-code -- src/mygo.ts
       - name: Collect and verify release artifacts
         run: |

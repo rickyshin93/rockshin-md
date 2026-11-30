@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+
+# MyGo 0.10 requests an Apple timestamp for certificate-backed production signing.
+args=()
+for arg in "$@"; do
+  if [[ "$arg" == --timestamp ]]; then
+    arg=--timestamp=none
+  fi
+  args+=("$arg")
+done
+exec /usr/bin/codesign "${args[@]}"

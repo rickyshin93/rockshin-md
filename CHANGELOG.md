@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.5
+
+- macOS builds use a dedicated Rockshin MD release signing certificate. The installer and in-app update contain the same signed app.
+- Existing installations can update from the Rockshin MD menu.
+
 ## 0.0.4
 
 - Refined the tab bar with subtle separators, distinct icons for files and drafts, and a clearer active tab.

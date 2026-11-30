@@ -21,7 +21,7 @@ The interface follows the system language by default. In **Settings → Language
 | Apple Silicon Mac, macOS 13+ | `rockshin-md-<version>-arm64.dmg`. Open it and drag Rockshin MD into Applications. |
 | Windows x64 with WebView2 | `rockshin-md-setup-<version>-amd64.exe`. Run the installer. |
 
-Find both installers and `SHA256SUMS.txt` on the [latest release](https://github.com/rickyshin93/rockshin-md/releases/latest). macOS builds are ad-hoc signed and have no Apple notarization. The Windows installer has no Authenticode signature, so Windows may show a publisher warning.
+Find both installers and `SHA256SUMS.txt` on the [latest release](https://github.com/rickyshin93/rockshin-md/releases/latest). The macOS app has no Apple notarization and may require approval in Privacy & Security the first time you open it. The Windows installer has no Authenticode signature, so Windows may show a publisher warning.
 
 The first public release has a new app identity. If you used a **New Markdown** development build, save any untitled drafts to Markdown files in that build, then open those files in Rockshin MD.
 
@@ -46,5 +46,7 @@ The build writes the app and installer under `build/`. On a Mac, `bun run smoke`
 ## Release
 
 Update `package.json`, add a matching version section to `CHANGELOG.md`, and run `bun scripts/build-website.ts` to refresh the download links. Commit the changes and push an annotated `v<version>` tag with the release notes. GitHub Actions builds both native installers and publishes them together with verified update assets and checksums. Tagged builds require the repository's `MYGO_UPDATER_PRIVATE_KEY` secret. Keep a secure backup of the original key outside Git so installed versions can continue to trust releases.
+
+Tagged macOS builds also require `MACOS_RELEASE_P12` (the base64-encoded self-signed release identity) and `MACOS_RELEASE_P12_PASSWORD`. Keep the PKCS#12 backup and its password in secure storage. The macOS runner uses the [pinned certificate fingerprint](macos-release-fingerprint.txt) to sign the app and DMG, then checks that the DMG and update archive contain the same signed app.
 
 The website is served from `website/` by GitHub Pages. See the [MIT license](LICENSE).

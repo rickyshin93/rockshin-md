@@ -34,7 +34,7 @@ const pages = [
     faq: [
       ['Where are my documents stored?', 'Rockshin MD opens and saves plain Markdown in your own folders. It does not require an account or upload documents. It contacts GitHub for update checks and connects to sources you choose to open, such as remote images.'],
       ['How do updates work?', 'Rockshin MD checks GitHub Releases automatically and offers signed updates. You can also check from the Rockshin MD app menu. The update archive is verified before installation.'],
-      ['Why might my system show a publisher warning?', 'The first Mac release has an ad-hoc signature and no Apple notarization. The Windows installer has no Authenticode signature. SHA-256 checksums are available with the release.'],
+      ['Why might my system show a publisher warning?', 'Rockshin MD signs the Mac app with its own release certificate. The app has no Apple notarization, so macOS may require approval in Privacy & Security the first time you open it. The Windows installer has no Authenticode signature. SHA-256 checksums are available with the release.'],
       ['What languages does the app support?', 'The interface follows the system language by default. You can also choose English or Simplified Chinese in Settings. Documents can be written in any language.'],
     ],
     issue: 'Report an issue',
@@ -60,7 +60,7 @@ const pages = [
     faq: [
       ['文稿存在哪里？', 'Rockshin MD 在你选择的本地文件夹中打开和保存 Markdown，无需账号，也不会上传文稿。应用会连接 GitHub 检查更新，远程图片等资源会连接各自的来源。'],
       ['怎样检查更新？', 'Rockshin MD 会自动检查 GitHub Releases 并提示有签名的更新。也可以从 Rockshin MD 菜单选择「检查更新…」。安装前会校验更新归档。'],
-      ['系统为什么可能提示未知发布者？', '首版 Mac 应用采用临时签名，未经 Apple 公证。Windows 安装包没有 Authenticode 签名。发行页面提供安装包的 SHA-256 校验和。'],
+      ['系统为什么可能提示未知发布者？', 'Mac 版使用 Rockshin MD 的专用发行证书签名。应用未经 Apple 公证，首次打开可能需要在「隐私与安全性」中点「仍要打开」。Windows 安装包没有 Authenticode 签名。发行页面提供安装包的 SHA-256 校验和。'],
       ['应用支持哪些语言？', '界面默认跟随系统语言，也可以在设置里选择英文或简体中文。文稿可用任意语言写作。'],
     ],
     issue: '反馈问题',
