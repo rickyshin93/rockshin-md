@@ -75,12 +75,20 @@ await wait('heading', () => q('.cm-h1').length);
 out.h1 = q('.cm-h1')[0].textContent;
 if (out.h1.includes('#')) throw Error('heading mark shown: ' + out.h1);
 if (q('.cm-content')[0].textContent.includes('**粗体**')) throw Error('emphasis marks shown');
+const boldAt = text.indexOf('**粗体**');
+for (const [anchor, shown] of [[boldAt + 2, true], [boldAt + 3, true], [text.indexOf('这是一份'), false]]) {
+  view.dispatch({ selection: { anchor } });
+  if (view.contentDOM.textContent.includes('**粗体**') !== shown) throw Error('emphasis marks did not follow the caret');
+}
+await scrollTo('## 代码');
+await wait('editor code highlighting', () => q('.cm-content .tok-keyword').length);
+await scrollTo('# 复杂文档验收');
 // The sidebar: its button, the outline, and the file tree of the document's folder.
 const rows = (pane) => [...q('#' + pane + ' .row')].map(r => r.textContent);
 if (!document.getElementById('sidebar').hidden) document.getElementById('side-toggle').click();
 document.getElementById('side-toggle').click();
 q('#side-tabs [data-tab=outline]')[0].click();
-if (document.getElementById('sidebar').hidden || rows('outline').length !== 11) throw Error('outline: ' + rows('outline'));
+await wait('outline', () => !document.getElementById('sidebar').hidden && rows('outline').length === 11);
 q('#side-tabs [data-tab=files]')[0].click();
 await wait('file tree', () => rows('files').filter(r => r !== 'deep.md').join() === 'assets,sub,userdata,complex.md,other.md');
 if (rows('files').includes('deep.md')) [...q('#files .dir')].find(r => r.textContent === 'sub').click();
@@ -106,7 +114,7 @@ await wait('back to the first document', () => app.tabs().active === 'complex.md
 if (q('.tab')[1] !== pressed) throw Error('the tab pressed was replaced: a drag that starts with this press has nothing to drag');
 // Document HTML can't take the place of the app's own elements.
 document.getElementById('editor').append(Object.assign(document.createElement('div'), { id: 'probe-host' }));
-document.getElementById('probe-host').append(globalThis.__app.toFragment('<p id="toast" name="palette">x</p><a href="#toast">y</a>'));
+document.getElementById('probe-host').append(await globalThis.__app.toFragment('<p id="toast" name="palette">x</p><a href="#toast">y</a>'));
 if (document.getElementById('probe-host').querySelector('#toast, [name=palette]') || !document.getElementById('probe-host').querySelector('a').getAttribute('href').startsWith('#user-content-')) throw Error('ids of document HTML: ' + document.getElementById('probe-host').innerHTML);
 document.getElementById('probe-host').remove();
 press(q('.tab')[2]);
@@ -174,6 +182,11 @@ await wait('home', () => app.tabs().active === 'complex.md');
 await app.actions['quick-open']();
 const pal = document.getElementById('palette-input');
 await wait('the list of files', () => q('#palette-list div').length === 3);
+const firstChoice = q('#palette-list div')[0], secondChoice = q('#palette-list div')[1];
+key(pal, 'ArrowDown');
+if (q('#palette-list .on')[0] !== secondChoice) throw Error('quick open rebuilt its rows while moving down');
+key(pal, 'ArrowUp');
+if (q('#palette-list .on')[0] !== firstChoice) throw Error('quick open rebuilt its rows while moving up');
 pal.value = 'oth';
 pal.dispatchEvent(new Event('input'));
 if (q('#palette-list div').length !== 1) throw Error('quick open: ' + q('#palette-list')[0].textContent);
@@ -194,6 +207,9 @@ home();
 await wait('home', () => app.tabs().active === 'complex.md' && doc() === text);
 
 // Preferences reach the page.
+// Focus mode only highlights rendered lines, so put the selection in view before checking it.
+view.dispatch({ selection: { anchor: 0 }, scrollIntoView: true });
+await frame();
 const defaults = { ...app.settings };
 await app.Host.setSettings({ ...defaults, fontSize: 18, lineWidth: 700, theme: 'paper', focus: true, spellcheck: true });
 const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -210,6 +226,12 @@ await wait('a resized image', () => [...q('img.cm-img')].some(i => i.style.width
 const html = await app.buildHTML(text, '标题 <1>');
 out.html = { bytes: html.length, title: html.includes('<title>标题 &#60;1&#62;</title>'), images: (html.match(/src="data:image\/png;base64,/g) || []).length, svgs: (html.match(/<svg/g) || []).length, katex: html.includes('class="katex"'), css: html.includes('.prose'), local: html.includes('img://') };
 if (!out.html.title || out.html.images < 4 || out.html.svgs < 4 || !out.html.katex || !out.html.css || out.html.local) throw Error('html export: ' + JSON.stringify(out.html));
+const diagramFence = String.fromCharCode(96).repeat(3);
+const diagram = await app.buildHTML(diagramFence + 'mermaid\nflowchart TD\nA["$$x^2$$"]\n' + diagramFence, 'Diagram with math');
+if (!diagram.includes('<svg') || !diagram.includes('<math')) throw Error('Mermaid math did not render');
+const mathFonts = [...document.fonts].filter(f => f.family.includes('KaTeX'));
+if (!mathFonts.length) throw Error('KaTeX font faces are missing');
+await Promise.all(mathFonts.map(f => f.load()));
 
 document.getElementById('side-toggle').click();
 if (!document.getElementById('sidebar').hidden) throw Error('the sidebar did not hide');
@@ -315,7 +337,8 @@ func TestSmoke(t *testing.T) {
 	page := smokeWin.Page()
 	out, err := mygo.EvalAs[map[string]any](page, smokeScript)
 	if err != nil {
-		t.Fatal(err)
+		state, _ := mygo.EvalAs[map[string]any](page, `const app = globalThis.__app, view = app?.view, css = getComputedStyle(document.documentElement); return {settings: app?.settings, bg: css.getPropertyValue('--bg').trim(), spellcheck: view?.contentDOM.getAttribute('spellcheck'), classes: view?.dom.className, activeLines: document.querySelectorAll('.cm-active').length, selection: view?.state.selection.main.head, viewport: view?.viewport};`)
+		t.Fatalf("%v\nEditor: %+v", err, state)
 	}
 	// What it looks like, for a person to judge.
 	for i, needle := range []string{"# 复杂文档验收", "## 代码", "## 表格", "```mermaid", "## HTML", "<details>"} {
@@ -391,7 +414,7 @@ document.getElementById('side-toggle').click(); document.querySelector('#side-ta
 			os.WriteFile(filepath.Join(smokeDir, name), png, 0o644)
 		}
 	}
-	shot("window-prefs.png", `globalThis.__app.actions.settings()`)
+	shot("window-prefs.png", `await globalThis.__app.actions.settings()`)
 	shot("window-palette.png", `document.getElementById('prefs').close(); await globalThis.__app.actions['quick-open'](); const i = document.getElementById('palette-input'); i.value = 'md'; i.dispatchEvent(new Event('input'))`)
 	shot("window-paper.png", `document.getElementById('palette-input').blur(); await globalThis.__app.Host.setSettings({ ...globalThis.__app.settings, theme: 'paper', focus: true }); globalThis.__app.view.dispatch({ selection: { anchor: 60 }, effects: globalThis.__app.view.constructor.scrollIntoView(0) })`)
 	page.Eval(`await globalThis.__app.Host.setSettings({ ...globalThis.__app.settings, theme: 'default', focus: false })`)

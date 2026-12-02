@@ -2,14 +2,17 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/egoist/mygo"
@@ -22,36 +25,78 @@ const (
 	maxSearch = 2 << 20 // files larger than this are not searched
 )
 
+func isDocumentName(name string) bool {
+	ext := filepath.Ext(name)
+	return strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown") || strings.EqualFold(ext, ".txt")
+}
+
 // walkDocs visits the documents under root, without what is hidden and
 // without dependencies, until fn returns false.
-func walkDocs(root string, fn func(path, rel string) bool) {
-	filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+func walkDocs(root string, fn func(path string) bool) {
+	info, err := os.Lstat(root)
+	if err != nil {
+		return
+	}
+	if !info.IsDir() {
+		if !strings.HasPrefix(info.Name(), ".") && isDocumentName(info.Name()) {
+			fn(root)
+		}
+		return
+	}
+
+	var walk func(string) bool
+	walk = func(dir string) bool {
+		f, err := os.Open(dir)
 		if err != nil {
-			return nil
+			return true
 		}
-		name := d.Name()
-		if d.IsDir() {
-			if path != root && (strings.HasPrefix(name, ".") || name == "node_modules") {
-				return filepath.SkipDir
+		items, _ := f.ReadDir(-1)
+		f.Close()
+		// Keep the lexical order of WalkDir, with only the items that can
+		// contribute to the result participating in the sort.
+		items = slices.DeleteFunc(items, func(item fs.DirEntry) bool {
+			name := item.Name()
+			if strings.HasPrefix(name, ".") {
+				return true
 			}
-			return nil
+			if item.IsDir() {
+				return name == "node_modules"
+			}
+			return !isDocumentName(name)
+		})
+		slices.SortFunc(items, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+		for _, item := range items {
+			path := filepath.Join(dir, item.Name())
+			if item.IsDir() {
+				if !walk(path) {
+					return false
+				}
+			} else if !fn(path) {
+				return false
+			}
 		}
-		if strings.HasPrefix(name, ".") || !docExts[strings.ToLower(filepath.Ext(name))] {
-			return nil
-		}
-		rel, _ := filepath.Rel(root, path)
-		if !fn(path, filepath.ToSlash(rel)) {
-			return filepath.SkipAll
-		}
-		return nil
-	})
+		return true
+	}
+	walk(root)
+}
+
+func directoryPrefix(dir string) string {
+	return strings.TrimSuffix(filepath.Join(dir, "_"), "_")
+}
+
+func relativeDocument(root, prefix, path string) string {
+	if path == root {
+		return "."
+	}
+	return filepath.ToSlash(strings.TrimPrefix(path, prefix))
 }
 
 // ListFiles lists the documents under a folder, for opening one by name.
 func (h *Host) ListFiles(root string) []Entry {
 	out := []Entry{}
-	walkDocs(root, func(path, rel string) bool {
-		out = append(out, Entry{Name: rel, Path: path})
+	prefix := directoryPrefix(root)
+	walkDocs(root, func(path string) bool {
+		out = append(out, Entry{Name: relativeDocument(root, prefix, path), Path: path})
 		return len(out) < maxFiles
 	})
 	return out
@@ -69,39 +114,99 @@ type Hit struct {
 // the documents under root.
 func searchFiles(root, query string) []Hit {
 	hits := []Hit{}
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
+	needle := []byte(strings.ToLower(strings.TrimSpace(query)))
+	if len(needle) == 0 {
 		return hits
 	}
+	buffer := make([]byte, 64<<10)
+	var folded []byte
+	prefix := directoryPrefix(root)
 	files := 0
-	walkDocs(root, func(path, rel string) bool {
+	walkDocs(root, func(path string) bool {
 		files++
-		info, err := os.Stat(path)
-		if err != nil || info.Size() > maxSearch {
-			return files < maxFiles
-		}
 		f, err := os.Open(path)
 		if err != nil {
 			return files < maxFiles
 		}
 		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || info.Size() > maxSearch {
+			return files < maxFiles
+		}
 		sc := bufio.NewScanner(f)
-		sc.Buffer(make([]byte, 64<<10), maxSearch)
-		for line := 1; sc.Scan() && len(hits) < maxHits; line++ {
-			text := sc.Text()
-			at := strings.Index(strings.ToLower(text), query)
+		sc.Buffer(buffer, maxSearch)
+		var rel string
+		for line := 1; len(hits) < maxHits && sc.Scan(); line++ {
+			token := sc.Bytes()
+			// Keep a larger buffer the scanner allocated for the next file.
+			if cap(token) > cap(buffer) {
+				buffer = token[:cap(token)]
+			}
+			var at int
+			at, folded = foldedIndex(token, needle, folded)
 			if at < 0 {
 				continue
 			}
-			hits = append(hits, Hit{Path: path, Name: rel, Line: line, Text: excerpt(text, at)})
+			if rel == "" {
+				rel = relativeDocument(root, prefix, path)
+			}
+			hits = append(hits, Hit{Path: path, Name: rel, Line: line, Text: excerpt(token, at)})
 		}
 		return files < maxFiles && len(hits) < maxHits
 	})
 	return hits
 }
 
+// foldedIndex keeps already-lowercase ASCII in the scanner's buffer. If a
+// suffix needs folding, only matches in that suffix need their offset mapped.
+func foldedIndex(line, needle, scratch []byte) (int, []byte) {
+	for first, c := range line {
+		if c < utf8.RuneSelf && (c < 'A' || c > 'Z') {
+			continue
+		}
+		scratch = appendLowercase(append(scratch[:0], line[:first]...), line[first:])
+		at := bytes.Index(scratch, needle)
+		if at >= first {
+			at = first + searchOffset(line[first:], at-first)
+		}
+		return at, scratch
+	}
+	return bytes.Index(line, needle), scratch
+}
+
+func appendLowercase(dst, line []byte) []byte {
+	for i := 0; i < len(line); {
+		c := line[i]
+		if c < utf8.RuneSelf {
+			if 'A' <= c && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			dst = append(dst, c)
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(line[i:])
+		dst = utf8.AppendRune(dst, unicode.ToLower(r))
+		i += size
+	}
+	return dst
+}
+
+// Map the match back to the original UTF-8 line. A case mapping can change a rune's byte width.
+func searchOffset(text []byte, at int) int {
+	for i := 0; i < len(text); {
+		if at <= 0 {
+			return i
+		}
+		r, size := utf8.DecodeRune(text[i:])
+		at -= utf8.RuneLen(unicode.ToLower(r))
+		i += size
+	}
+	return len(text)
+}
+
 // excerpt cuts a long line down to what surrounds a match.
-func excerpt(text string, at int) string {
+func excerpt(text []byte, at int) string {
 	start, end := max(0, at-40), min(len(text), at+120)
 	for start > 0 && !utf8.RuneStart(text[start]) {
 		start--
@@ -109,11 +214,11 @@ func excerpt(text string, at int) string {
 	for end < len(text) && !utf8.RuneStart(text[end]) {
 		end++
 	}
-	out := strings.TrimSpace(text[start:end])
+	out := bytes.TrimSpace(text[start:end])
 	if start > 0 {
-		out = "…" + out
+		return "…" + string(out)
 	}
-	return out
+	return string(out)
 }
 
 // SearchFiles searches the documents under a folder.

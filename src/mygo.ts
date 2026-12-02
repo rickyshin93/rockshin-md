@@ -4,6 +4,20 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** DirectoryEntry is a folder or document within the listed directory. */
+export interface DirectoryEntry {
+  name: string;
+  dir?: boolean;
+}
+
+/** DirectoryListing omits unchanged entries when the supplied version matches. */
+export interface DirectoryListing {
+  version: string;
+  /** Joined with a name to make the file's path. */
+  prefix?: string;
+  entries: DirectoryEntry[];
+}
+
 /** Doc is an open document, which a tab shows. */
 export interface Doc {
   id: number;
@@ -19,11 +33,10 @@ export interface Doc {
   conflict: boolean;
 }
 
-/** Entry is a folder or a document in the file tree. */
+/** Entry is a document returned by quick open. */
 export interface Entry {
   name: string;
   path: string;
-  dir: boolean;
 }
 
 /** Hit is a line of a document that a search found. */
@@ -69,10 +82,18 @@ export interface Settings {
   typewriter: boolean;
 }
 
+export interface StartupState {
+  session: TabState;
+  settings: Settings;
+  css: string;
+}
+
 /** TabState is what a window shows of its tabs. */
 export interface TabState {
   tabs: Doc[];
   active: number;
+  /** supplied with a newly opened active tab */
+  text?: string;
 }
 
 // ---- Services ----
@@ -139,8 +160,8 @@ export const Host = {
   keepMine: bind<[number], void>("Host.KeepMine", (id: number) => [id]),
   /** Language returns the choice saved by MyGo. An empty choice follows the system. */
   language: bind<[], string>("Host.Language", () => []),
-  /** ListDir lists a folder for the file tree. */
-  listDir: bind<[string], Entry[]>("Host.ListDir", (dir: string) => [dir]),
+  /** ListDir lists a folder for the file tree, using its last rendered version. */
+  listDir: bind<[string, string], DirectoryListing>("Host.ListDir", (dir: string, known: string) => [dir, known]),
   /** ListFiles lists the documents under a folder, for opening one by name. */
   listFiles: bind<[string], Entry[]>("Host.ListFiles", (root: string) => [root]),
   /** MoveTab puts a tab at another place in the window's row of tabs. */
@@ -197,6 +218,8 @@ export const Host = {
   setLanguage: bind<[string], void>("Host.SetLanguage", (language: string) => [language]),
   /** SetSettings changes the preferences, for every window and the next run. */
   setSettings: bind<[Settings], void>("Host.SetSettings", (s: Settings) => [s]),
+  /** Startup returns what the page needs to display its first document in one call. */
+  startup: bind<[], StartupState>("Host.Startup", () => []),
   /**
    * TrashPath moves a file or folder of the file tree to the Trash, once
    * the user agrees; the tabs of the documents in it close.

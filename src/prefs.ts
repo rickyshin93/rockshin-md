@@ -1,10 +1,17 @@
+import { translateLabels } from './i18n';
 import { messages as t } from './locales';
 import { events, Host, type Settings } from './mygo';
+import markup from './prefs.html?raw';
 import { settings } from './settings';
 
 /** The settings dialog: every change is sent to Go at once, which tells all windows. */
 export function createPrefs(report: (err: unknown) => void) {
-  const dialog = document.getElementById('prefs') as HTMLDialogElement, form = dialog.querySelector('form')!;
+  const template = document.createElement('template');
+  template.innerHTML = markup;
+  const dialog = template.content.querySelector('dialog')!;
+  translateLabels(dialog);
+  document.getElementById('app')!.append(dialog);
+  const form = dialog.querySelector('form')!;
   const field = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
   const language = form.elements.namedItem('language') as HTMLSelectElement;
   events.language.on((choice) => { language.value = choice; });
@@ -47,5 +54,9 @@ export function createPrefs(report: (err: unknown) => void) {
     },
     /** The settings changed, here or in another window. */
     refresh() { if (dialog.open) fill(); },
+    refreshLocale() {
+      translateLabels(dialog);
+      if (dialog.open) fill();
+    },
   };
 }

@@ -1,6 +1,6 @@
 import { syntaxTree } from '@codemirror/language';
 import type { Range } from '@codemirror/state';
-import { Decoration, type DecorationSet, type EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
+import { Decoration, type EditorView, ViewPlugin, type ViewUpdate, WidgetType } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { epoch, isRefresh } from './blocks';
 import { renderMath } from './render';
@@ -67,6 +67,7 @@ const marks: Record<string, Decoration> = Object.fromEntries(Object.entries({
 }).map(([name, cls]) => [name, Decoration.mark({ class: cls })]));
 const source = Decoration.mark({ class: 'cm-math-src' }), footnote = Decoration.mark({ class: 'cm-fn-src' });
 const link = Decoration.mark({ class: 'cm-link' }), indent = Decoration.mark({ class: 'cm-indent' });
+const listNumber = Decoration.mark({ class: 'cm-list-number' });
 const bullet = Decoration.replace({ widget: new TextWidget('cm-bullet', '') });
 const noBullet = Decoration.replace({ widget: new TextWidget('cm-no-bullet', ' ') });
 const rule = Decoration.replace({ widget: new TextWidget('cm-hr', '') });
@@ -77,12 +78,38 @@ const line = (cls: string, style = '') => {
   return d;
 };
 
-function build(view: EditorView): DecorationSet {
+const measuredPrefix = new WeakSet<EditorView>();
+function measureListPrefix(view: EditorView) {
+  if (measuredPrefix.has(view)) return;
+  measuredPrefix.add(view);
+  const probe = Object.assign(document.createElement('span'), { className: 'cm-indent', textContent: '0'.repeat(20) });
+  probe.style.cssText = 'position:absolute;visibility:hidden';
+  view.dom.append(probe);
+  view.requestMeasure({
+    read: () => probe.getBoundingClientRect().width / 20,
+    write: (width) => {
+      view.dom.style.setProperty('--ch', `${width}px`);
+      probe.remove();
+      view.requestMeasure();
+    },
+  });
+}
+
+function build(view: EditorView) {
   const { state } = view, { doc } = state, sel = state.selection.main;
   const out: Range<Decoration>[] = [];
   // Per line, where its list prefix ends: wrapped text hangs under the item's text.
   const hang = new Map<number, [from: number, to: number]>();
-  const touches = (from: number, to: number) => sel.from <= to && sel.to >= from;
+  let caretFrom = 0, caretTo = doc.length;
+  const touches = (from: number, to: number) => {
+    if (!sel.empty) return sel.from <= to && sel.to >= from;
+    // Intersect the caret positions that give the same answer for every visible mark.
+    if (sel.head < from) { caretTo = Math.min(caretTo, from - 1); return false; }
+    if (sel.head > to) { caretFrom = Math.max(caretFrom, to + 1); return false; }
+    caretFrom = Math.max(caretFrom, from);
+    caretTo = Math.min(caretTo, to);
+    return true;
+  };
   const lineTouched = (pos: number) => { const l = doc.lineAt(pos); return touches(l.from, l.to); };
   const add = (from: number, to: number, d: Decoration) => { if (from < to) out.push(d.range(from, to)); };
   const hideUnlessIn = (n: { from: number; to: number }, parent: SyntaxNode | null) => { if (parent && !touches(parent.from, parent.to)) add(n.from, n.to, hide); };
@@ -162,7 +189,7 @@ function build(view: EditorView): DecorationSet {
         case 'ListMark': {
           const l = doc.lineAt(from);
           setHang(l.from, l.from + quoteLength(l.text), Math.min(to + 1, l.to));
-          if (!/[-*+]/.test(doc.sliceString(from, to))) return add(from, to, Decoration.mark({ class: 'cm-list-number' }));
+          if (!/[-*+]/.test(doc.sliceString(from, to))) return add(from, to, listNumber);
           if (!touches(from, to)) add(from, to, n.node.parent?.getChild('Task') ? noBullet : bullet);
           return;
         }
@@ -197,15 +224,20 @@ function build(view: EditorView): DecorationSet {
     add(from, to, indent);
     out.push(line('', `--hang:${to - from}`).range(lineFrom));
   }
-  return Decoration.set(out, true);
+  if (hang.size) measureListPrefix(view);
+  return { decorations: Decoration.set(out, true), caretFrom, caretTo };
 }
 
 /** Styles Markdown in place and hides its marks away from the cursor, for the lines on screen only. */
 export const preview = ViewPlugin.fromClass(class {
-  decorations: DecorationSet;
-  constructor(view: EditorView) { this.decorations = build(view); }
+  private current: ReturnType<typeof build>;
+  constructor(view: EditorView) { this.current = build(view); }
+  get decorations() { return this.current.decorations; }
   update(u: ViewUpdate) {
-    if (u.docChanged || u.viewportChanged || u.selectionSet || syntaxTree(u.startState) !== syntaxTree(u.state) || u.transactions.some((tr) => isRefresh(tr.effects)))
-      this.decorations = build(u.view);
+    const { main } = u.state.selection;
+    const selectionChanged = u.selectionSet && (!u.startState.selection.main.empty || !main.empty ||
+      main.head < this.current.caretFrom || main.head > this.current.caretTo);
+    if (u.docChanged || u.viewportChanged || selectionChanged || syntaxTree(u.startState) !== syntaxTree(u.state) || u.transactions.some((tr) => isRefresh(tr.effects)))
+      this.current = build(u.view);
   }
 }, { decorations: (v) => v.decorations });

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.6
+
+- Load the active document first when restoring a session, and read background tabs when they are opened.
+- Speed up directory searches, Quick Open, and file tree loading in large folders.
+- Reduce work during typing, selection, and live preview in large documents.
+- Load rendering and export features on demand and reduce the size of the Apple Silicon installer.
+
 ## 0.0.5
 
 - macOS builds use a dedicated Rockshin MD release signing certificate. The installer and in-app update contain the same signed app.

@@ -2,19 +2,30 @@ import { messages as t } from './locales';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { forceParsing, syntaxHighlighting, syntaxTree } from '@codemirror/language';
-import { languages } from '@codemirror/language-data';
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search';
-import { Compartment, EditorSelection, EditorState } from '@codemirror/state';
+import { Compartment, EditorSelection, EditorState, Text } from '@codemirror/state';
 import { type Command, Decoration, type DecorationSet, dropCursor, EditorView, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { classHighlighter, tagHighlighter, tags } from '@lezer/highlight';
 import { blocks, focusTable, isRefresh } from './blocks';
+import { editorCodeLanguage } from './code-language';
+import { findKeymap, findSupport, openFind } from './find';
 import { preview } from './preview';
 import { settings } from './settings';
 import { extraSyntax } from './syntax';
 import { theme } from './theme';
+import { changedText, reuseDocumentHeadings } from './util';
 
 const live = [blocks, preview], mode = new Compartment();
+const lineEnding = new Compartment();
+const separator = (text: string) => text.includes('\r\n') ? '\r\n' : undefined;
+
+export function updateDiskText(view: EditorView, text: string) {
+  const next = separator(text);
+  const changes = changedText(view.state.doc, Text.of(text.split(next ?? /\r\n?|\n/)));
+  const config = next === view.state.facet(EditorState.lineSeparator) ? undefined
+    : lineEnding.reconfigure(next ? EditorState.lineSeparator.of(next) : []);
+  view.dispatch({ changes, effects: config });
+}
 
 /** Shows the Markdown source as it is, or back in place. */
 export function toggleSource(view: EditorView) {
@@ -26,21 +37,27 @@ export const syncMode = (view: EditorView) => view.dom.classList.toggle('cm-sour
 
 /**
  * CodeMirror parses a little past the viewport and stops. The rest is
- * parsed here in slices between the user's keystrokes, so that blocks far
- * down are rendered, and the scrollbar is right, before they are reached.
+ * parsed here in slices after typing pauses, so blocks farther down can
+ * render ahead of navigation and keep the scrollbar accurate.
  */
 const parseAll = ViewPlugin.fromClass(class {
   timer = 0;
   constructor(readonly view: EditorView) { this.schedule(); }
-  update() { this.schedule(); }
-  schedule() {
+  update(update: ViewUpdate) {
+    if (update.docChanged) {
+      clearTimeout(this.timer);
+      this.timer = 0;
+    }
+    this.schedule(update.docChanged ? 120 : 40);
+  }
+  schedule(delay = 40) {
     const { state } = this.view;
     if (this.timer || syntaxTree(state).length >= state.doc.length) return;
     this.timer = setTimeout(() => {
       this.timer = 0;
       forceParsing(this.view, this.view.state.doc.length, 12);
       this.schedule();
-    }, 40);
+    }, delay);
   }
   destroy() { clearTimeout(this.timer); }
 });
@@ -133,13 +150,11 @@ export const commands: Record<string, Command> = {
   mathblock: block('$$\n\n$$', 3),
   hr: block('---\n'),
   toc: block('[toc]\n'),
-  find: openSearchPanel,
+  find: openFind,
 };
 
 // In focus mode, the lines of the paragraph or list item the cursor is in; the rest is dimmed.
 function activeLines(view: EditorView): DecorationSet {
-  view.dom.classList.toggle('cm-focus-mode', settings.focus);
-  if (!settings.focus) return Decoration.none;
   const { state } = view, head = state.selection.main.head, line = state.doc.lineAt(head);
   let n: SyntaxNode | null = syntaxTree(state).resolveInner(head, -1);
   while (n?.parent && n.parent.name !== 'Document' && n.name !== 'ListItem') n = n.parent;
@@ -156,9 +171,20 @@ function activeLines(view: EditorView): DecorationSet {
 }
 const active = Decoration.line({ class: 'cm-active' });
 const focusMode = ViewPlugin.fromClass(class {
-  decorations: DecorationSet;
-  constructor(view: EditorView) { this.decorations = activeLines(view); }
+  private enabled = settings.focus;
+  decorations = Decoration.none;
+  constructor(view: EditorView) {
+    view.dom.classList.toggle('cm-focus-mode', this.enabled);
+    if (this.enabled) this.decorations = activeLines(view);
+  }
   update(u: ViewUpdate) {
+    if (this.enabled !== settings.focus) {
+      this.enabled = settings.focus;
+      u.view.dom.classList.toggle('cm-focus-mode', this.enabled);
+      this.decorations = this.enabled ? activeLines(u.view) : Decoration.none;
+      return;
+    }
+    if (!this.enabled) return;
     if (u.docChanged || u.selectionSet || u.viewportChanged || u.transactions.some((tr) => isRefresh(tr.effects))) this.decorations = activeLines(u.view);
   }
 }, { decorations: (v) => v.decorations });
@@ -194,14 +220,31 @@ export interface EditorOptions {
  * Makes the one editor of a window, and the states it shows: one per
  * document, each with its own text, history and selection.
  */
-export function createEditor(parent: HTMLElement, opts: EditorOptions) {
+export function prepareEditor(opts: EditorOptions) {
   const language = new Compartment();
-  let currentLocale = document.documentElement.lang, labels = editorMessages();
+  const requested = new WeakSet<Promise<unknown>>();
+  let mounted: EditorView | undefined, reparseQueued = false;
+  const watchLanguage = (load: Promise<unknown>) => {
+    if (requested.has(load)) return;
+    requested.add(load);
+    void load.then(() => {
+      if (reparseQueued) return;
+      reparseQueued = true;
+      queueMicrotask(() => {
+        reparseQueued = false;
+        if (mounted?.dom.isConnected) forceParsing(mounted, mounted.viewport.to, 12);
+      });
+    }, () => { /* CodeMirror handles failed parser loads. */ });
+  };
   const extensions = [
-      history(), dropCursor(), search({ top: true }), EditorView.lineWrapping,
+      history(), dropCursor(), findSupport, EditorView.lineWrapping,
       EditorView.contentAttributes.of(() => ({ spellcheck: String(settings.spellcheck), autocorrect: 'off', autocapitalize: 'off' })),
       focusMode,
-      markdown({ base: markdownLanguage, codeLanguages: languages, extensions: extraSyntax }),
+      markdown({ base: markdownLanguage, codeLanguages: (info) => editorCodeLanguage(info, watchLanguage), extensions: extraSyntax }),
+      EditorState.transactionExtender.of((tr) => {
+        if (tr.docChanged) reuseDocumentHeadings(tr.startState.doc, tr.newDoc, tr.changes);
+        return null;
+      }),
       parseAll,
       syntaxHighlighting(classHighlighter),
       syntaxHighlighting(tagHighlighter([{ tag: [tags.processingInstruction, tags.contentSeparator], class: 'tok-mark' }])),
@@ -213,11 +256,11 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions) {
         { key: 'Mod-Shift-x', run: commands.strike }, { key: 'Mod-k', run: commands.link }, { key: 'Mod-0', run: commands.paragraph },
         ...[1, 2, 3, 4, 5, 6].map((level) => ({ key: `Mod-${level}`, run: commands[`h${level}`] })),
         { key: 'ArrowDown', run: intoBlock(true) }, { key: 'ArrowUp', run: intoBlock(false) },
-        ...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab,
+        ...defaultKeymap, ...historyKeymap, ...findKeymap, indentWithTab,
       ]),
       EditorView.updateListener.of((u) => {
         if (u.docChanged) opts.onChange();
-        if (u.selectionSet || u.docChanged) opts.onSelect();
+        if ((u.selectionSet || u.docChanged) && (!u.startState.selection.main.empty || !u.state.selection.main.empty)) opts.onSelect();
         // Typewriter mode keeps the line being written in the middle of the window.
         if (settings.typewriter && (u.docChanged || u.selectionSet) && u.view.hasFocus) {
           const { view } = u;
@@ -244,27 +287,24 @@ export function createEditor(parent: HTMLElement, opts: EditorOptions) {
         },
       }),
   ];
-  const newState = (text: string) => EditorState.create({
-    doc: text,
-    // A file with Windows line ends keeps them.
-    extensions: [text.includes('\r\n') ? EditorState.lineSeparator.of('\r\n') : [], extensions, language.of(labels)],
-  });
-  const view = new EditorView({ parent, state: newState('') });
-  // The width of a character of a list's prefix, which hanging indents are counted in.
-  const probe = Object.assign(document.createElement('span'), { className: 'cm-indent', textContent: '0'.repeat(20) });
-  probe.style.cssText = 'position:absolute;visibility:hidden';
-  view.dom.append(probe);
-  view.dom.style.setProperty('--ch', `${probe.getBoundingClientRect().width / 20}px`);
-  probe.remove();
-  function refreshLocale() {
-    const next = document.documentElement.lang;
-    if (next !== currentLocale) {
-      currentLocale = next;
-      labels = editorMessages();
+  return (parent: HTMLElement, text: string) => {
+    let currentLocale = document.documentElement.lang, labels = editorMessages();
+    const newState = (text: string) => EditorState.create({
+      doc: text,
+      // A file with Windows line ends keeps them.
+      extensions: [lineEnding.of(separator(text) ? EditorState.lineSeparator.of('\r\n') : []), extensions, language.of(labels)],
+    });
+    const view = mounted = new EditorView({ parent, state: newState(text) });
+    function refreshLocale() {
+      const next = document.documentElement.lang;
+      if (next !== currentLocale) {
+        currentLocale = next;
+        labels = editorMessages();
+      }
+      if (language.get(view.state) === labels) return false;
+      view.dispatch({ effects: language.reconfigure(labels) });
+      return true;
     }
-    if (language.get(view.state) === labels) return false;
-    view.dispatch({ effects: language.reconfigure(labels) });
-    return true;
-  }
-  return { view, newState, refreshLocale };
+    return { view, newState, refreshLocale };
+  };
 }

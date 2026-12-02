@@ -1,18 +1,18 @@
+import { startup } from './startup';
 import { syntaxTree } from '@codemirror/language';
-import type { EditorState } from '@codemirror/state';
+import type { EditorState, Text } from '@codemirror/state';
 import { onFileDrop, onLocaleChange } from 'mygo-runtime';
 import { translateShell } from './i18n';
 import { messages as t } from './locales';
 import { gotoLine, refreshTocs, refreshWidgets } from './blocks';
-import { commands, createEditor, syncMode, toggleSource } from './editor';
-import { buildHTML, preparePrint } from './export';
-import { type Doc, events, Host, type TabState } from './mygo';
-import { createPalette } from './palette';
-import { toFragment } from './render';
-import { createPrefs } from './prefs';
+import { commands, prepareEditor, syncMode, toggleSource, updateDiskText } from './editor';
+import { type Doc, events, Host, type Reloaded, type TabState } from './mygo';
+import type { createPalette } from './palette';
+import { loadMarkdown } from './render';
+import type { createPrefs } from './prefs';
 import { applySettings, settings } from './settings';
-import { createSidebar } from './sidebar';
-import { countWords, headings, imgAttrs, setBaseDir, slug } from './util';
+import { prepareSidebar } from './sidebar';
+import { countSelectionWords, countWords, documentHeadings, imgAttrs, scanWordCount, setBaseDir, slug, synchronousWordCountLimit } from './util';
 
 const $ = (id: string) => document.getElementById(id)!;
 const isImage = (name: string) => /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico|heic|tiff)$/i.test(name);
@@ -35,22 +35,47 @@ function toast(text: string, onClick?: () => void) {
 const report = (err: unknown) => { if (!/cancel/i.test(String(err))) toast(String((err as Error)?.message ?? err)); };
 
 // The window has one editor. A tab keeps the state its document was left in: text, history, selection, scroll.
-interface Tab { state?: EditorState; synced: string; scroll: number }
+interface Tab { state?: EditorState; synced: string; syncedDoc?: Text; scroll: number }
 const tabs = new Map<number, Tab>();
 let docs: Doc[] = [], active = 0, goActive = 0;
-const doc = () => docs.find((d) => d.id === active);
+const byID = new Map<number, Doc>();
+function setDocs(next: Doc[]) {
+  docs = next;
+  byID.clear();
+  for (const d of next) byID.set(d.id, d);
+}
+const doc = () => byID.get(active);
 // Draft labels are stored in their original form for session compatibility.
 const tabName = (d: Doc) => d.path ? d.name : t.untitled() + d.name.replace(/^未命名/, '');
 
-translateShell();
+const preparePrint = async (text: string) => (await import('./export')).preparePrint(text);
+const buildHTML = async (text: string, title: string) => (await import('./export')).buildHTML(text, title);
 
-const { view, newState, refreshLocale } = createEditor($('editor'), {
+// Retain events that arrive while Go is returning the first document and preferences.
+let finishStartup!: () => void;
+const ready = new Promise<void>((resolve) => { finishStartup = resolve; });
+// Tabs change one after another: a document's text may be fetched in between.
+let queue: Promise<unknown> = ready;
+const queued = (fn: () => Promise<void>) => { queue = queue.then(fn).catch(report); return queue; };
+events.tabs.on((st) => void queued(() => apply(st)));
+events.reload.on((change) => void ready.then(() => reload(change)).catch(report));
+events.menu.on((action) => void ready.then(() => actions[action]?.()).catch(report));
+events.settings.on((next) => void ready.then(() => {
+  if (applySettings(next)) refreshWidgets(view);
+  prefs?.refresh();
+}).catch(report));
+
+translateShell();
+const mountSidebar = prepareSidebar({ open: (path, line) => void openAt(path, { line }).catch(report), report });
+const mountEditor = prepareEditor({
   onChange() {
-    dirty.add(active);
-    clearTimeout(pushTimer);
-    // A large document is sent once typing pauses; a small one right away.
-    if (view.state.doc.length > 100_000) pushTimer = setTimeout(push, 300);
-    else void push();
+    if (!applyingReload) {
+      dirty.add(active);
+      clearTimeout(pushTimer);
+      // A large document is sent once typing pauses; a small one right away.
+      if (view.state.doc.length > 100_000) pushTimer = setTimeout(push, 300);
+      else void push();
+    }
     clearTimeout(metaTimer);
     metaTimer = setTimeout(updateMeta, 400);
   },
@@ -58,12 +83,25 @@ const { view, newState, refreshLocale } = createEditor($('editor'), {
   onSelect: () => showWords(),
   onLink: (url) => void follow(url).catch(report),
 });
-const sidebar = createSidebar(view, { open: (path, line) => void openAt(path, { line }).catch(report), report });
-const prefs = createPrefs(report), palette = createPalette((path) => void openAt(path).catch(report), report);
+const initial = await startup.catch(report);
+const text = initial?.session.text ?? '';
+if (initial) {
+  setDocs(initial.session.tabs);
+  active = goActive = initial.session.active;
+  setBaseDir(dirOf(doc()?.path ?? ''));
+  applySettings(initial.settings);
+  if (initial.css) document.head.append(Object.assign(document.createElement('style'), { textContent: initial.css }));
+}
+const { view, newState, refreshLocale } = mountEditor($('editor'), text);
+if (active) tabs.set(active, { state: view.state, synced: text, syncedDoc: view.state.doc, scroll: 0 });
+const sidebar = mountSidebar(view);
+let prefs: ReturnType<typeof createPrefs> | undefined;
+let palette: ReturnType<typeof createPalette> | undefined;
 
 // The documents in Go follow the editor. One call at a time, so that an older text never lands after a newer one.
 const dirty = new Set<number>();
 let pushTimer = 0, pushing: Promise<void> | undefined;
+let applyingReload = false;
 function push(): Promise<void> {
   clearTimeout(pushTimer);
   // Cleared a tick later, not by the function itself: it can finish before `pushing` is even assigned.
@@ -75,24 +113,29 @@ function push(): Promise<void> {
 async function drain() {
   for (let id: number | undefined; (id = dirty.values().next().value) !== undefined;) {
     dirty.delete(id);
-    const tab = tabs.get(id), text = (id === active ? view.state : tab?.state)?.sliceDoc();
-    if (!tab || text === undefined || text === tab.synced) continue;
-    await Host.setContent(id, text);
+    const tab = tabs.get(id), state = id === active ? view.state : tab?.state;
+    if (!tab || !state || state.doc === tab.syncedDoc) continue;
+    const text = state.sliceDoc();
+    if (text !== tab.synced) await Host.setContent(id, text);
     tab.synced = text;
+    tab.syncedDoc = state.doc;
   }
 }
 
 // Shows a document in the editor, leaving the one it showed as it is for when its tab is chosen again.
-async function show(id: number) {
-  if (id === active || !docs.some((d) => d.id === id)) return;
+async function show(id: number, text?: string) {
+  if (id === active || !byID.has(id)) return;
   let next = tabs.get(id);
   if (!next) tabs.set(id, next = { synced: '', scroll: 0 });
-  if (!next.state) next.state = newState(next.synced = await Host.content(id));
+  const returning = next.state !== undefined;
+  if (!next.state) {
+    next.state = newState(next.synced = text ?? await Host.content(id));
+    next.syncedDoc = next.state.doc;
+  }
   const prev = tabs.get(active);
   if (prev) {
     prev.state = view.state;
     prev.scroll = view.scrollDOM.scrollTop;
-    dirty.add(active);
   }
   active = id;
   setBaseDir(dirOf(doc()?.path ?? ''));
@@ -102,7 +145,8 @@ async function show(id: number) {
   view.requestMeasure({ read() {}, write: () => { view.scrollDOM.scrollTop = next.scroll; } });
   view.focus();
   void push();
-  chrome();
+  chrome(returning);
+  total = undefined;
   updateMeta();
   if (pending) jump(pending);
 }
@@ -112,7 +156,7 @@ interface Jump { line?: number; anchor?: string }
 let pending: Jump | undefined;
 function jump({ line, anchor }: Jump) {
   pending = undefined;
-  const target = anchor === undefined ? line : headings(view.state.doc.iterLines()).find((h) => slug(h.text) === slug(anchor))?.line;
+  const target = anchor === undefined ? line : documentHeadings(view.state.doc).find((h) => slug(h.text) === slug(anchor))?.line;
   if (target && target <= view.state.doc.lines) gotoLine(view, target);
 }
 // Opens a file in a tab and goes to a place in it, once the tab shows it.
@@ -173,9 +217,14 @@ async function imageMenu(pos: number) {
 view.dom.addEventListener('image-menu', (e) => void imageMenu((e as CustomEvent<number>).detail).catch(report));
 
 const tabStrip = $('tabs');
+const tabRows = new Map<number, HTMLElement>();
+let shownActive = 0;
+let shownDocs: Doc[] | undefined, shownLocale = '';
 
 function revealActiveTab() {
-  const selected = tabStrip.querySelector('.on');
+  // One tab fits within the title bar at the desktop window's minimum width.
+  if (tabRows.size < 2) return;
+  const selected = tabRows.get(active);
   if (!selected) return;
   const tab = selected.getBoundingClientRect(), strip = tabStrip.getBoundingClientRect();
   if (tab.left < strip.left) tabStrip.scrollLeft += tab.left - strip.left;
@@ -204,34 +253,58 @@ tabStrip.addEventListener('wheel', (event) => {
 }, { passive: false });
 
 // What surrounds the editor follows the active document.
-function chrome() {
+function chrome(returning = false, deferOutline = false) {
   const d = doc();
   $('conflict').hidden = !d?.conflict;
-  sidebar.setPath(d?.path ?? '');
-  // The tabs are made anew only when there are others: one being pressed must stay, or a drag
-  // that starts with the press has nothing to drag.
-  const previousActive = tabStrip.querySelector<HTMLElement>('.on')?.dataset.id;
-  const ids = docs.map((d) => String(d.id));
-  const tabsChanged = ids.join() !== [...tabStrip.children].map((el) => (el as HTMLElement).dataset.id).join();
-  if (tabsChanged) {
-    for (const tab of tabStrip.children) tabLayout.unobserve(tab.firstElementChild!);
-    tabStrip.replaceChildren(...docs.map(makeTab));
+  sidebar.setPath(d?.path ?? '', returning, deferOutline);
+  const locale = document.documentElement.lang;
+  if (shownDocs === docs && shownLocale === locale) {
+    if (shownActive !== active) {
+      tabRows.get(shownActive)?.classList.remove('on');
+      tabRows.get(active)?.classList.add('on');
+      revealActiveTab();
+      shownActive = active;
+    }
+    return;
   }
+  // Move existing rows to their new positions, keeping the element a drag started on.
+  let changed = false;
+  for (const [id, row] of tabRows) {
+    if (byID.has(id)) continue;
+    tabLayout.unobserve(row.firstElementChild!);
+    row.remove();
+    tabRows.delete(id);
+    changed = true;
+  }
+  const closeTitle = t.closeTab();
   docs.forEach((d, i) => {
-    const tab = tabStrip.children[i] as HTMLElement;
+    let tab = tabRows.get(d.id);
+    const existing = tab !== undefined;
+    if (!tab) tabRows.set(d.id, tab = makeTab(d));
+    const at = tabStrip.children[i] ?? null;
+    if (at !== tab) {
+      tabStrip.insertBefore(tab, at);
+      changed = true;
+    }
     const name = tabName(d);
-    tab.title = d.path || name;
+    const title = d.path || name;
+    if (tab.title !== title) tab.title = title;
     tab.classList.toggle('on', d.id === active);
     tab.classList.toggle('edited', d.edited);
     tab.classList.toggle('draft', !d.path);
     const label = tab.firstElementChild!;
     if (label.textContent !== name) {
       label.textContent = name;
-      if (!tabsChanged) queueMicrotask(() => markClippedName(label));
+      // ResizeObserver measures a new row. A rename may leave its size unchanged.
+      if (existing) queueMicrotask(() => markClippedName(label));
     }
-    (tab.lastElementChild as HTMLElement).title = t.closeTab();
+    const close = tab.lastElementChild as HTMLElement;
+    if (close.title !== closeTitle) close.title = closeTitle;
   });
-  if (tabsChanged || previousActive !== String(active)) revealActiveTab();
+  if (changed || shownActive !== active) revealActiveTab();
+  shownActive = active;
+  shownDocs = docs;
+  shownLocale = locale;
 }
 
 function makeTab({ id }: Doc) {
@@ -250,16 +323,14 @@ function makeTab({ id }: Doc) {
   return tab;
 }
 
-// Tabs change one after another: a document's text is fetched in between.
-let queue: Promise<unknown> = Promise.resolve();
-const queued = (fn: () => Promise<void>) => { queue = queue.then(fn).catch(report); return queue; };
-
 // Go hears of the tabs chosen in the order they were chosen: calls made at once could arrive either way round,
 // and Go would then name a tab the user has already left.
 let told: Promise<unknown> = Promise.resolve();
 function activate(id: number) {
-  void queued(() => show(id));
-  told = told.then(() => Host.activate(id)).catch(report);
+  void queued(async () => {
+    await show(id);
+    if (id === active) told = told.then(() => Host.activate(id)).catch(report);
+  });
 }
 async function closeTab(id: number) {
   await push();
@@ -268,36 +339,39 @@ async function closeTab(id: number) {
 
 // Go tells the tabs whenever they change. Its active tab is taken when it changes there, as on opening
 // a file: between the user choosing a tab and Go hearing of it, Go still names the one before.
-function apply(st: TabState) {
-  return queued(async () => {
-    const before = doc()?.path;
-    docs = st.tabs;
-    for (const id of tabs.keys()) if (!docs.some((d) => d.id === id)) tabs.delete(id);
-    const follow = st.active !== goActive || !doc();
-    goActive = st.active;
-    if (follow && st.active !== active) return show(st.active);
-    if (doc()?.path !== before) {
-      setBaseDir(dirOf(doc()?.path ?? ''));
-      refreshWidgets(view);
-    }
-    chrome();
-  });
+async function apply(st: TabState) {
+  const before = doc()?.path;
+  setDocs(st.tabs);
+  for (const id of tabs.keys()) if (!byID.has(id)) tabs.delete(id);
+  const follow = st.active !== goActive || !doc();
+  goActive = st.active;
+  if (follow && st.active !== active) return show(st.active, st.text ?? undefined);
+  if (doc()?.path !== before) {
+    setBaseDir(dirOf(doc()?.path ?? ''));
+    refreshWidgets(view);
+  }
+  chrome();
 }
-events.tabs.on((st) => void apply(st));
-
 // Another app changed a document's file, or the user gave up their changes for it.
-events.reload.on(({ id, text }) => {
-  const tab = tabs.get(id), old = (id === active ? view.state : tab?.state)?.sliceDoc();
+function reload({ id, text }: Reloaded) {
+  const tab = tabs.get(id), state = id === active ? view.state : tab?.state;
   // What was typed since Go last heard from the editor is on its way there, and wins over the file.
-  if (!tab || old === undefined || old === text || old !== tab.synced) return;
+  if (!tab || !state || text === tab.synced || (state.doc !== tab.syncedDoc && state.sliceDoc() !== tab.synced)) return;
   tab.synced = text;
-  if (id !== active) return void (tab.state = undefined);
-  // Only what differs is replaced, so the cursor stays where it is.
-  let a = 0, b = 0;
-  while (a < old.length && a < text.length && old[a] === text[a]) a++;
-  while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
-  view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) } });
-});
+  if (id !== active) {
+    tab.state = tab.syncedDoc = undefined;
+    return;
+  }
+  // Go already has the new text. Keep the current cursor and undo history.
+  applyingReload = true;
+  try {
+    updateDiskText(view, text);
+    tab.state = view.state;
+    tab.syncedDoc = tab.state.doc;
+  } finally {
+    applyingReload = false;
+  }
+}
 $('conflict-revert').onclick = () => void Host.revert(active).catch(report);
 $('conflict-keep').onclick = () => void Host.keepMine(active).catch(report);
 $('new-tab').onclick = () => void Host.newTab();
@@ -306,19 +380,44 @@ $('new-tab').onclick = () => void Host.newTab();
 addEventListener('blur', () => void push().then(() => Host.flush()));
 addEventListener('focus', () => void Host.check());
 
-let metaTimer = 0, total = 0;
+let metaTimer = 0, total: number | undefined;
+let selectedWords: ReturnType<typeof countSelectionWords> | undefined;
+const wordCounts = new WeakMap<Text, number>();
 function updateMeta() {
-  total = countWords(view.state.sliceDoc());
-  showWords();
+  clearTimeout(metaTimer);
   sidebar.update();
   refreshTocs(view);
+  const doc = view.state.doc;
+  const done = (count: number) => {
+    wordCounts.set(doc, count);
+    total = count;
+    showWords();
+  };
+  const cached = wordCounts.get(doc);
+  if (cached !== undefined) return done(cached);
+  if (doc.length < synchronousWordCountLimit) return done(countWords(doc.toString()));
+  // Count complete lines in short tasks so the first frame and input don't wait on a full scan.
+  showWords();
+  const chunks = scanWordCount(doc, wordCounts);
+  const scan = () => {
+    const until = performance.now() + 4;
+    do {
+      const next = chunks.next();
+      if (next.done) return done(next.value);
+    } while (performance.now() < until);
+    metaTimer = setTimeout(scan);
+  };
+  metaTimer = setTimeout(scan);
 }
 // The size of the document and how long it takes to read, or of what is selected.
 function showWords() {
-  const { from, to } = view.state.selection.main;
-  $('words').textContent = from === to
-    ? t.wordStatus(total, Math.max(1, Math.round(total / 400)))
-    : t.wordSelection(countWords(view.state.sliceDoc(from, to)), total);
+  const { doc, selection } = view.state, { from, to } = selection.main;
+  selectedWords = total !== undefined && from !== to ? countSelectionWords(doc, from, to, selectedWords, wordCounts) : undefined;
+  const label = total === undefined ? '' : selectedWords
+    ? t.wordSelection(selectedWords.count, total)
+    : t.wordStatus(total, Math.max(1, Math.round(total / 400)));
+  const status = $('words');
+  if (status.textContent !== label) status.textContent = label;
 }
 
 // Images are stored next to the document, so an untitled one is saved first.
@@ -349,10 +448,21 @@ const actions: Record<string, () => unknown> = {
     const id = active, paths = await Host.pickImages();
     if (paths.length) await insertImages(paths.map((p) => Host.importImage(id, p)));
   },
-  settings: () => prefs.open(),
+  async settings() {
+    const { createPrefs } = await import('./prefs');
+    (prefs ??= createPrefs(report)).open();
+  },
   'focus-mode': () => Host.setSettings({ ...settings, focus: !settings.focus }),
   typewriter: () => Host.setSettings({ ...settings, typewriter: !settings.typewriter }),
-  'quick-open': () => palette.open(sidebar.root()),
+  async 'quick-open'() {
+    const root = sidebar.root();
+    if (!root) return report(t.chooseOrSave());
+    const [files, { createPalette }] = await Promise.all([
+      Host.listFiles(root).catch((err) => { report(err); return []; }),
+      import('./palette'),
+    ]);
+    (palette ??= createPalette((path) => void openAt(path).catch(report))).open(files);
+  },
   search: () => sidebar.toggle('search'),
   async 'export-html'() {
     await push();
@@ -387,7 +497,6 @@ const actions: Record<string, () => unknown> = {
     await Host.print();
   },
 };
-events.menu.on((action) => void Promise.resolve(actions[action]?.()).catch(report));
 
 // Links of rendered HTML open in the browser; the window never navigates away.
 document.addEventListener('click', (e) => {
@@ -405,24 +514,20 @@ onLocaleChange(() => {
   chrome();
   showWords();
   sidebar.refresh();
-  palette.refresh();
-  prefs.refresh();
+  palette?.refresh();
+  prefs?.refreshLocale();
 });
 
-// The preferences are the same in every window: Go tells them all when one changes them.
-applySettings(await Host.getSettings());
-events.settings.on((next) => {
-  applySettings(next);
-  refreshWidgets(view);
-  prefs.refresh();
-});
-document.head.append(Object.assign(document.createElement('style'), { textContent: await Host.customCSS() }));
-
-await apply(await Host.session());
+chrome(false, true);
+view.focus();
+// The outline, in-document tables of contents, and word count can follow the editor.
+metaTimer = setTimeout(updateMeta);
+finishStartup();
 
 // What the smoke test drives.
 Object.assign(globalThis, { __app: {
-  view, actions, preparePrint, buildHTML, toFragment, Host, activate, follow, id: () => active, settings,
+  view, actions, preparePrint, buildHTML, toFragment: async (html: string) => (await loadMarkdown()).toFragment(html),
+  Host, activate, follow, id: () => active, settings,
   tabs: () => ({ names: docs.map(tabName), active: doc() && tabName(doc()!), edited: docs.filter((d) => d.edited).map(tabName) }),
   parsed: () => syntaxTree(view.state).length === view.state.doc.length,
 } });

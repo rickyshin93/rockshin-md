@@ -1,18 +1,31 @@
 import { messages as t } from './locales';
-import { type Entry, Host } from './mygo';
+import type { Entry } from './mygo';
 import { fuzzy } from './util';
 
 const $ = (id: string) => document.getElementById(id)!;
 
 /** The quick-open list: the documents under a folder, narrowed as their names are typed. */
-export function createPalette(open: (path: string) => void, report: (err: unknown) => void) {
+export function createPalette(open: (path: string) => void) {
   const box = $('palette'), input = $('palette-input') as HTMLInputElement, list = $('palette-list');
-  let files: Entry[] = [], shown: Entry[] = [], at = 0;
+  type IndexedFile = { file: Entry; key: string };
+  let files: IndexedFile[] = [], narrowed: IndexedFile[] = [], previous = '', shown: Entry[] = [], at = 0;
 
   function render() {
-    const q = input.value.trim();
-    shown = files.map((f) => ({ f, score: fuzzy(q, f.name) })).filter((x) => x.score > -Infinity)
-      .sort((a, b) => b.score - a.score).slice(0, 50).map((x) => x.f);
+    const q = input.value.trim().toLowerCase();
+    if (!q) {
+      narrowed = files;
+      shown = files.slice(0, 50).map(({ file }) => file);
+    } else {
+      const matches: { item: IndexedFile; score: number }[] = [];
+      for (const item of q.startsWith(previous) ? narrowed : files) {
+        const score = fuzzy(q, item.key);
+        if (score > -Infinity) matches.push({ item, score });
+      }
+      // Keep this order for ties when the user types a longer query.
+      narrowed = matches.map(({ item }) => item);
+      shown = matches.sort((a, b) => b.score - a.score).slice(0, 50).map(({ item }) => item.file);
+    }
+    previous = q;
     at = Math.min(at, Math.max(0, shown.length - 1));
     list.replaceChildren(...shown.map((f, i) => {
       const slash = f.name.lastIndexOf('/'), row = Object.assign(document.createElement('div'), { className: i === at ? 'on' : '' });
@@ -28,13 +41,21 @@ export function createPalette(open: (path: string) => void, report: (err: unknow
     close();
     if (shown[i]) open(shown[i].path);
   }
+  function moveSelection(by: number) {
+    if (!shown.length) return;
+    list.children[at].classList.remove('on');
+    at = Math.max(0, Math.min(shown.length - 1, at + by));
+    const row = list.children[at];
+    row.classList.add('on');
+    row.scrollIntoView({ block: 'nearest' });
+  }
 
   input.oninput = () => { at = 0; render(); };
   input.onblur = close;
   input.onkeydown = (e) => {
     if (e.key === 'Escape') close();
     else if (e.key === 'Enter') choose(at);
-    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { at = Math.max(0, Math.min(shown.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1))); render(); }
+    else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moveSelection(e.key === 'ArrowDown' ? 1 : -1);
     else return;
     e.preventDefault();
   };
@@ -42,9 +63,8 @@ export function createPalette(open: (path: string) => void, report: (err: unknow
   return {
     refresh() { if (!box.hidden) render(); },
     /** Shows the list for a folder. */
-    async open(root: string) {
-      if (!root) return report(t.chooseOrSave());
-      files = await Host.listFiles(root).catch((err) => { report(err); return []; });
+    open(entries: Entry[]) {
+      files = entries.map((file) => ({ file, key: file.name.toLowerCase() }));
       input.value = '';
       at = 0;
       box.hidden = false;

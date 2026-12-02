@@ -1,13 +1,13 @@
 import { messages as t } from './locales';
 import { redo, undo } from '@codemirror/commands';
 import { syntaxTree } from '@codemirror/language';
-import { type EditorState, type Range, RangeSet, RangeValue, StateEffect, StateField, type Transaction } from '@codemirror/state';
+import { type EditorState, type Range, RangeSet, RangeValue, StateEffect, StateField, Text, type Transaction } from '@codemirror/state';
 import { Decoration, type DecorationSet, EditorView, WidgetType } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
-import { cachedMermaid, md, renderMath, renderMermaid, toFragment } from './render';
+import { cachedMermaid, loadMarkdown, markdownRenderer, renderMath, renderMermaid } from './render';
 import { texOf } from './syntax';
-import { cellSource, formatTable, parseTable, type Table } from './table';
-import { headings } from './util';
+import { cellSource, formatTable, formatTableRow, parseTable, type Table } from './table';
+import { documentHeadings, type Heading, sameHeadings } from './util';
 
 const refresh = StateEffect.define<null>();
 /** Changes when what widgets show depends on something besides their source: the theme, the document's folder. */
@@ -17,7 +17,9 @@ export const refreshWidgets = (view: EditorView) => { epoch++; view.dispatch({ e
 
 const isDark = () => matchMedia('(prefers-color-scheme: dark)').matches;
 const heights = new Map<string, number>();
-const jobs = new WeakMap<HTMLElement, object>(), sources = new WeakMap<HTMLElement, string>();
+const jobs = new WeakMap<HTMLElement, { timer?: number }>(), sources = new WeakMap<HTMLElement, string>();
+const shownDiagrams = new WeakMap<HTMLElement, string>();
+const tocHeadings = new WeakMap<HTMLElement, readonly Heading[]>();
 
 /** Puts the cursor on a line and the line at the top of the window. */
 export function gotoLine(view: EditorView, line: number) {
@@ -28,19 +30,35 @@ export function gotoLine(view: EditorView, line: number) {
 
 /** Lists the document's headings in the element of a `[toc]`, each a jump to its heading. */
 function fillToc(el: HTMLElement, view: EditorView) {
-  const items = headings(view.state.doc.iterLines()), top = Math.min(...items.map((h) => h.level));
-  el.replaceChildren(...items.map((h) => {
+  const items = documentHeadings(view.state.doc);
+  const previous = tocHeadings.get(el);
+  if (items.length && sameHeadings(previous, items)) return false;
+  tocHeadings.set(el, items);
+  if (!items.length) {
+    const message = t.emptyToc();
+    if (previous?.length === 0 && el.textContent === message) return false;
+    el.textContent = message;
+    return true;
+  }
+  let top = Infinity;
+  for (const h of items) top = Math.min(top, h.level);
+  const rows = document.createDocumentFragment();
+  for (const h of items) {
     const a = Object.assign(document.createElement('a'), { textContent: h.text });
     a.style.paddingLeft = `${(h.level - top) * 1.4}em`;
     a.onclick = () => gotoLine(view, h.line);
-    return a;
-  }));
-  if (!items.length) el.textContent = t.emptyToc();
+    rows.append(a);
+  }
+  el.replaceChildren(rows);
+  return true;
 }
 /** Brings the tables of contents on screen up to date with the headings. */
 export function refreshTocs(view: EditorView) {
-  for (const el of view.dom.querySelectorAll<HTMLElement>('.cm-block-toc')) fillToc(el, view);
-  view.requestMeasure();
+  let changed = false;
+  for (const el of view.dom.querySelectorAll<HTMLElement>('.cm-block-toc')) {
+    if (fillToc(el, view)) changed = true;
+  }
+  if (changed) view.requestMeasure();
 }
 
 /** A rendered block that stands in for its source: a diagram, math, HTML, a table of contents. A click shows the source. */
@@ -77,17 +95,40 @@ class BlockWidget extends WidgetType {
     return true;
   }
 
+  destroy(el: HTMLElement) {
+    clearTimeout(jobs.get(el)?.timer);
+    jobs.delete(el);
+  }
+
   fill(el: HTMLElement, view: EditorView) {
     const { src } = this, measure = () => view.requestMeasure({ read: () => { heights.set(src, el.offsetHeight); } });
     sources.set(el, src);
-    if (this.kind === 'html') return el.replaceChildren(toFragment(md.render(src)));
+    if (this.kind === 'html') {
+      const render = (md: NonNullable<typeof markdownRenderer>) => {
+        el.replaceChildren(md.renderBlock(src));
+        measure();
+      };
+      if (markdownRenderer) return render(markdownRenderer);
+      const job = {};
+      jobs.set(el, job);
+      el.textContent = src;
+      void loadMarkdown().then((md) => {
+        if (el.isConnected && jobs.get(el) === job) render(md);
+      }).catch(console.error);
+      return;
+    }
     if (this.kind === 'math') return renderMath(el, src, true, measure);
     if (this.kind === 'toc') return fillToc(el, view);
-    const dark = isDark(), hit = cachedMermaid(src, dark), job = {};
+    const dark = isDark(), hit = cachedMermaid(src, dark), job: { timer?: number } = {};
+    clearTimeout(jobs.get(el)?.timer);
     jobs.set(el, job);
     const show = (svg: string, error = '') => {
       if (jobs.get(el) !== job) return;
-      if (svg) el.innerHTML = svg;
+      if (svg && shownDiagrams.get(el) !== svg) {
+        el.innerHTML = svg;
+        shownDiagrams.set(el, svg);
+      }
+      el.style.minHeight = '';
       el.querySelector('.cm-block-error')?.remove();
       if (error) el.append(Object.assign(document.createElement('pre'), { className: 'cm-block-error', textContent: error }));
       measure();
@@ -95,15 +136,35 @@ class BlockWidget extends WidgetType {
     if (hit) return show(hit);
     if (!src.trim()) return show('', t.emptyMermaid());
     if (!el.firstChild) el.style.minHeight = `${heights.get(src) ?? 120}px`;
-    setTimeout(() => {
+    job.timer = setTimeout(() => {
       if (jobs.get(el) !== job || !el.isConnected) return;
-      renderMermaid(src, dark).then((svg) => show(svg), (err) => show('', String(err?.message ?? err)))
-        .finally(() => { el.style.minHeight = ''; });
+      void renderMermaid(src, dark).then((svg) => show(svg), (err) => show('', String(err?.message ?? err)));
     }, el.firstChild ? 200 : 0);
   }
 }
 
-const tables = new WeakMap<HTMLElement, { src: string; table: Table; epoch: number }>();
+const tables = new WeakMap<HTMLElement, { src: string; table: Table; epoch: number; normalized: boolean }>();
+const parsedTables = new Map<string, Table>();
+function editableTable(src: string): Table {
+  if (src.length > 32_768) return parseTable(src);
+  let parsed = parsedTables.get(src);
+  if (!parsed) {
+    parsed = parseTable(src);
+    if (parsedTables.size === 8) parsedTables.delete(parsedTables.keys().next().value!);
+    parsedTables.set(src, parsed);
+  }
+  return { align: parsed.align.slice(), rows: parsed.rows.map((row) => row.slice()) };
+}
+
+// Text with no Markdown, HTML, entity or link punctuation can go straight into the cell.
+const plainCell = /^[\p{L}\p{N} -]*$/u;
+function paintTableCell(cell: HTMLElement, text: string, md = markdownRenderer) {
+  const plain = plainCell.test(text);
+  if (md && !plain) cell.replaceChildren(md.renderInline(text));
+  else cell.textContent = text;
+  return !plain && !md;
+}
+
 const cellOf = (node: EventTarget | null) => (node as Element | null)?.closest?.<HTMLElement>('th, td') ?? null;
 const at = (cell: HTMLElement) => [Number(cell.dataset.r), Number(cell.dataset.c)] as const;
 
@@ -128,20 +189,35 @@ class TableWidget extends WidgetType {
     const el = document.createElement('div');
     el.className = 'cm-block cm-block-table';
     const range = () => { const from = view.posAtDOM(el); return [from, from + tables.get(el)!.src.length]; };
-    // Writes the table back: only what differs, so that typing in a cell is one small change.
-    const commit = () => {
-      const st = tables.get(el)!, old = st.src, next = st.src = formatTable(st.table), [from] = range();
+    // Offsets are in CodeMirror's text, with one character per line break.
+    const replace = (from: number, old: string, next: string) => {
+      if (old === next) return false;
       let a = 0, b = 0;
       while (a < old.length && a < next.length && old[a] === next[a]) a++;
       while (b < old.length - a && b < next.length - a && old[old.length - 1 - b] === next[next.length - 1 - b]) b++;
-      view.dispatch({ changes: { from: from + a, to: from + old.length - b, insert: next.slice(a, next.length - b) }, userEvent: 'input.type' });
+      const insert = next.slice(a, next.length - b);
+      view.dispatch({ changes: { from: from + a, to: from + old.length - b, insert: insert.includes('\n') ? Text.of(insert.split('\n')) : insert }, userEvent: 'input.type' });
+      return true;
+    };
+    const commit = (row?: number) => {
+      const st = tables.get(el)!, [from] = range();
+      if (row !== undefined && st.normalized) {
+        const doc = view.state.doc, top = doc.lineAt(from).number;
+        const line = doc.line(top + row + Number(row > 0));
+        const next = formatTableRow(st.table.rows[row]), offset = line.from - from;
+        st.src = st.src.slice(0, offset) + next + st.src.slice(offset + line.length);
+        return replace(line.from, line.text, next);
+      }
+      const old = st.src, next = st.src = formatTable(st.table);
+      st.normalized = true;
+      return replace(from, old, next);
     };
     const focus = (r: number, c: number) => el.querySelector<HTMLElement>(`[data-r="${r}"][data-c="${c}"]`)?.focus();
     // Leaves the table for the line above or below it, which is made if the document ends there.
     const leave = (down: boolean) => {
       const [from, to] = range(), edge = down ? to === view.state.doc.length : from === 0;
       view.dispatch({
-        changes: edge ? { from: down ? to : 0, insert: '\n' } : undefined,
+        changes: edge ? { from: down ? to : 0, insert: view.state.lineBreak } : undefined,
         selection: { anchor: down ? to + 1 : Math.max(0, from - 1) },
         scrollIntoView: true,
       });
@@ -151,8 +227,7 @@ class TableWidget extends WidgetType {
       const { table } = tables.get(el)!, cell = cellOf(document.activeElement);
       const [r, c] = cell && el.contains(cell) ? at(cell) : [table.rows.length - 1, table.align.length - 1];
       const [nr, nc] = change(table, r, c);
-      commit();
-      this.render(el, view, tables.get(el)!.src);
+      if (commit()) this.render(el, view, tables.get(el)!.src);
       focus(nr, nc);
     };
     const tools: Record<string, (t: Table, r: number, c: number) => readonly [number, number]> = {
@@ -182,15 +257,23 @@ class TableWidget extends WidgetType {
       const cell = cellOf(e.target);
       if (!cell?.isConnected) return;
       const [r, c] = at(cell);
-      cell.replaceChildren(toFragment(md.renderInline(tables.get(el)!.table.rows[r]?.[c] ?? '')));
+      const { table } = tables.get(el)!;
+      const text = table.rows[r]?.[c] ?? '';
+      if (paintTableCell(cell, text)) void loadMarkdown().then((md) => {
+        if (!cell.isConnected || cell === document.activeElement || tables.get(el)?.table !== table || table.rows[r]?.[c] !== text) return;
+        paintTableCell(cell, text, md);
+        view.requestMeasure();
+      }).catch(console.error);
       view.requestMeasure();
     });
     el.addEventListener('input', (e) => {
       const cell = cellOf(e.target);
       if (!cell) return;
       const [r, c] = at(cell);
-      tables.get(el)!.table.rows[r][c] = cellSource(cell.textContent ?? '');
-      commit();
+      const rows = tables.get(el)!.table.rows, next = cellSource(cell.textContent ?? '');
+      if (rows[r][c] === next) return;
+      rows[r][c] = next;
+      commit(r);
     });
     el.addEventListener('keydown', (e) => {
       const cell = cellOf(e.target);
@@ -236,8 +319,9 @@ class TableWidget extends WidgetType {
   }
 
   render(el: HTMLElement, view: EditorView, src: string) {
-    const table = parseTable(src), dom = document.createElement('table'), tools = document.createElement('div');
-    tables.set(el, { src, table, epoch: this.epoch });
+    const table = editableTable(src), dom = document.createElement('table'), tools = document.createElement('div');
+    const pending: HTMLTableCellElement[] = [];
+    tables.set(el, { src, table, epoch: this.epoch, normalized: false });
     table.rows.forEach((row, r) => {
       const tr = dom.insertRow();
       row.forEach((text, c) => {
@@ -246,7 +330,7 @@ class TableWidget extends WidgetType {
         cell.dataset.r = String(r);
         cell.dataset.c = String(c);
         cell.style.textAlign = table.align[c];
-        cell.append(toFragment(md.renderInline(text)));
+        if (paintTableCell(cell, text)) pending.push(cell);
         tr.append(cell);
       });
     });
@@ -258,7 +342,17 @@ class TableWidget extends WidgetType {
       return button;
     }));
     el.replaceChildren(tools, dom);
-    view.requestMeasure({ read: () => { heights.set(src, el.offsetHeight); } });
+    const measure = () => view.requestMeasure({ read: () => { heights.set(src, el.offsetHeight); } });
+    measure();
+    if (pending.length) void loadMarkdown().then((md) => {
+      if (!el.isConnected || tables.get(el)?.table !== table) return;
+      for (const cell of pending) {
+        if (cell === document.activeElement) continue;
+        const [r, c] = at(cell);
+        paintTableCell(cell, table.rows[r][c], md);
+      }
+      measure();
+    }).catch(console.error);
   }
 }
 
@@ -294,8 +388,8 @@ function pieceStart(state: EditorState, node: SyntaxNode): SyntaxNode {
   return start;
 }
 
-// The extent of HTML made of several blocks. The field keeps these beside its decorations: a piece
-// with the cursor in it has no decoration, yet what it spans must be redone when it comes apart.
+// The extent of previewable blocks and HTML made of several blocks. A preview can be
+// hidden by the selection while still needing to update when the selection moves.
 class Piece extends RangeValue {}
 const pieceMark = new Piece();
 interface Blocks { decos: DecorationSet; pieces: RangeSet<Piece> }
@@ -334,7 +428,7 @@ function patch(value: Blocks, state: EditorState, from: number, to: number): Blo
       } else if (n.name === 'BlockMath') {
         widget = new BlockWidget('math', texOf(state.sliceDoc(n.from, n.to)), epoch), below = true;
       } else if (n.name === 'Table') {
-        widget = new TableWidget(state.sliceDoc(start, doc.lineAt(n.to).to), epoch);
+        widget = new TableWidget(doc.sliceString(start, doc.lineAt(n.to).to), epoch);
       } else if (n.name === 'Paragraph') {
         if (n.to - n.from === 5 && state.sliceDoc(n.from, n.to).toLowerCase() === '[toc]') widget = new BlockWidget('toc', '', epoch);
       } else if (n.name === 'HTMLBlock') {
@@ -344,13 +438,14 @@ function patch(value: Blocks, state: EditorState, from: number, to: number): Blo
       }
       const end = doc.lineAt(n.to).to;
       to = Math.max(to, end);
-      if (n !== first) pieces.push(pieceMark.range(start, end));
+      if (widget || n !== first) pieces.push(pieceMark.range(start, end));
       if (!widget) continue;
       // A diagram or math being edited shows below its source; a table or HTML gives way to its source.
       if (sel.from > n.to || sel.to < first.from) add.push(Decoration.replace({ widget, block: true }).range(start, end));
       else if (below) add.push(Decoration.widget({ widget, block: true, side: 1 }).range(end));
     }
   } while (reach());
+  if (!pieces.length && !value.pieces.size) return none;
   const lo = doc.lineAt(from).from, hi = doc.lineAt(Math.min(to, doc.length)).to;
   const filter = (start: number) => start < lo || start > hi;
   return {
@@ -360,6 +455,12 @@ function patch(value: Blocks, state: EditorState, from: number, to: number): Blo
 }
 
 export const build = (state: EditorState) => patch(none, state, 0, state.doc.length);
+
+function patchSelection(value: Blocks, state: EditorState, from: number, to: number): Blocks {
+  let first = state.doc.length, last = -1;
+  value.pieces.between(from, to, (a, b) => { first = Math.min(first, a); last = Math.max(last, b); });
+  return last < 0 ? value : patch(value, state, first, last);
+}
 
 /**
  * Follows a transaction by redoing only the blocks it can have changed, so
@@ -378,7 +479,19 @@ function update(value: Blocks, tr: Transaction): Blocks {
     patch(v, state, Math.min(top.lastChild?.from ?? 0, changes.mapPos(old.topNode.lastChild?.from ?? 0)), state.doc.length);
   if (!tr.docChanged) {
     if (tree !== old) value = tail(value);
-    return tr.selection ? patch(patch(value, state, was.from, was.to), state, now.from, now.to) : value;
+    if (!tr.selection || !value.pieces.size || (was.from === now.from && was.to === now.to)) return value;
+    if (was.empty && now.empty) {
+      const left = Math.min(was.head, now.head), right = Math.max(was.head, now.head);
+      const block = top.childAfter(left - 1);
+      // A block or an HTML piece covers both positions if they lie inside one top-level node.
+      if (block && block.from <= left && right <= block.to) return value;
+    }
+    if (was.empty || now.empty || was.to < now.from || now.to < was.from)
+      return patchSelection(patchSelection(value, state, was.from, was.to), state, now.from, now.to);
+    // Blocks wholly inside the overlap already have the right preview state.
+    if (was.from !== now.from) value = patchSelection(value, state, Math.min(was.from, now.from), Math.max(was.from, now.from));
+    if (was.to !== now.to) value = patchSelection(value, state, Math.min(was.to, now.to), Math.max(was.to, now.to));
+    return value;
   }
   let from = Math.min(now.from, changes.mapPos(was.from, -1)), to = Math.max(now.to, changes.mapPos(was.to, 1));
   changes.iterChangedRanges((_a, _b, f, t) => { from = Math.min(from, f); to = Math.max(to, t); });

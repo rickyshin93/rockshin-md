@@ -1,14 +1,22 @@
 package main
 
 import (
+	_ "embed"
 	"fmt"
 	"log"
+	"os"
+	"sync"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
 	"github.com/egoist/mygo/plugins/updater"
 	"github.com/rickyshin93/rockshin-md/locales"
 )
+
+// The updater uses the website's small PNG. The system icon is set in mygo.config.ts.
+//
+//go:embed website/assets/icon.png
+var updateIcon []byte
 
 func configure() *Host {
 	dataDir, err := mygo.App.Path(mygo.PathUserData)
@@ -18,11 +26,21 @@ func configure() *Host {
 	host := newHost(dataDir)
 	mygo.Bind(host)
 	mygo.Protocol.HandleFunc("img", serveImage)
+	// Install only our localized menu once MyGo has resolved the app's language.
+	mygo.App.SetMenu(nil)
+
+	// Read the saved session while the operating system starts the app. Choose
+	// which document to load once launch-time file events have arrived.
+	read := sync.OnceValue(func() []sessionWindow { return readSession(host.sessionFile).Windows })
+	if os.Getenv("MYGO_GENERATE") == "" {
+		go read()
+	}
 
 	// Files opened from Finder, the Dock or the recent menu, also the ones the app starts with.
 	var pending []string
+	starting := true
 	mygo.App.OnOpenFile(func(path string) {
-		if !mygo.App.IsReady() {
+		if starting {
 			pending = append(pending, path)
 			return
 		}
@@ -33,15 +51,33 @@ func configure() *Host {
 		}()
 	})
 	mygo.App.WhenReady(func() {
+		windows := read()
+		var paths []string
+		if len(windows) <= 1 {
+			paths, pending = pending, nil
+		}
+		prepared := make(chan restoredSession, 1)
+		go func() { prepared <- host.prepareSession(windows, paths) }()
 		setMenu(host)
-		host.reopen()
+		var first *mygo.Window
+		if len(windows) <= 1 {
+			// A single window is needed even when the saved tabs cannot be
+			// loaded. Start WebKit while the document is being read.
+			first = newDocumentWindow()
+		}
+		session := <-prepared
+		host.openSession(session, first)
+		for _, path := range session.recent {
+			mygo.App.AddRecentDocument(path)
+		}
+		starting = false
 		for _, path := range pending {
 			host.open(host.target(), path)
 		}
 	})
 	mygo.App.OnWindowAllClosed(host.keepRunning)
 	mygo.App.OnActivate(func(hasVisibleWindows bool) {
-		if !hasVisibleWindows {
+		if !starting && !hasVisibleWindows {
 			go host.target()
 		}
 	})
@@ -164,7 +200,7 @@ func setMenu(host *Host) {
 }
 
 func main() {
-	mygo.Use(updater.Plugin)
+	mygo.Use(updater.New(updater.Options{Icon: updateIcon}))
 	configure()
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

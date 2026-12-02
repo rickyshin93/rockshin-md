@@ -10,12 +10,12 @@ import (
 	_ "image/gif"
 	_ "image/jpeg"
 	"image/png"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"unicode"
 
@@ -180,25 +180,44 @@ func (h *Host) RevealImage(id int, src string) {
 
 // unreferenced returns the images in dir/sub that no document in dir or
 // below mentions by name: neither a file there, nor the text of an open one.
-func unreferenced(dir, sub string, open []string) []string {
+func unreferenced(dir, sub string, open []string, only string) []string {
 	items, _ := os.ReadDir(filepath.Join(dir, sub))
-	texts := open
-	walkDocs(dir, func(path, _ string) bool {
-		if b, err := os.ReadFile(path); err == nil {
-			texts = append(texts, string(b))
-		}
-		return len(texts) < maxFiles
-	})
-	var out []string
+	type candidate struct{ path, name, escaped string }
+	var unused []candidate
 	for _, item := range items {
 		name := item.Name()
 		if item.IsDir() || !isImage(name) {
 			continue
 		}
-		escaped := strings.ReplaceAll(url.PathEscape(name), "+", "%20")
-		if !slices.ContainsFunc(texts, func(t string) bool { return strings.Contains(t, name) || strings.Contains(t, escaped) }) {
-			out = append(out, filepath.Join(dir, sub, name))
+		path := filepath.Join(dir, sub, name)
+		if only == "" || path == only {
+			unused = append(unused, candidate{path, name, strings.ReplaceAll(url.PathEscape(name), "+", "%20")})
 		}
+	}
+	if len(unused) == 0 {
+		return nil
+	}
+	consider := func(text []byte) {
+		unused = slices.DeleteFunc(unused, func(c candidate) bool {
+			return bytes.Contains(text, []byte(c.name)) || c.escaped != c.name && bytes.Contains(text, []byte(c.escaped))
+		})
+	}
+	for _, text := range open {
+		consider([]byte(text))
+	}
+	if len(unused) != 0 {
+		files := len(open)
+		walkDocs(dir, func(path string) bool {
+			if b, err := os.ReadFile(path); err == nil {
+				consider(b)
+				files++
+			}
+			return len(unused) != 0 && files < maxFiles
+		})
+	}
+	var out []string
+	for _, image := range unused {
+		out = append(out, image.path)
 	}
 	return out
 }
@@ -219,10 +238,11 @@ func (h *Host) CleanImages(ctx context.Context, id int, only string) (int, error
 		}
 	}
 	sub := h.GetSettings().ImageDir
-	files := unreferenced(dir, sub, open)
 	if only != "" {
-		files = slices.DeleteFunc(files, func(f string) bool { return f != filepath.Join(dir, filepath.FromSlash(only)) })
-	} else if len(files) > 0 {
+		only = filepath.Join(dir, filepath.FromSlash(only))
+	}
+	files := unreferenced(dir, sub, open, only)
+	if only == "" && len(files) > 0 {
 		res, _ := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: mygo.CallerWindow(ctx), Type: mygo.MessageWarning,
 			Message: locales.UnusedImages(len(files), sub),
@@ -241,50 +261,141 @@ func (h *Host) CleanImages(ctx context.Context, id int, only string) (int, error
 	return len(files), nil
 }
 
-// Entry is a folder or a document in the file tree.
+// Entry is a document returned by quick open.
 type Entry struct {
 	Name string `json:"name"`
 	Path string `json:"path"`
-	Dir  bool   `json:"dir"`
 }
 
-var docExts = map[string]bool{".md": true, ".markdown": true, ".txt": true}
+// DirectoryEntry is a folder or document within the listed directory.
+type DirectoryEntry struct {
+	Name string `json:"name"`
+	Dir  bool   `json:"dir,omitzero"`
+}
+
+// DirectoryListing omits unchanged entries when the supplied version matches.
+type DirectoryListing struct {
+	Version string           `json:"version"`
+	Prefix  string           `json:"prefix,omitempty"` // Joined with a name to make the file's path.
+	Entries []DirectoryEntry `json:"entries"`
+}
 
 const maxEntries = 2000
 
-// listDir lists the folders and documents of a folder, folders first,
-// without what is hidden.
-func listDir(dir string) ([]Entry, error) {
-	items, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	out := []Entry{}
-	for _, item := range items {
-		name := item.Name()
-		if strings.HasPrefix(name, ".") {
-			continue
-		}
-		path, isDir := filepath.Join(dir, name), item.IsDir()
-		if item.Type()&os.ModeSymlink != 0 {
-			info, err := os.Stat(path)
-			isDir = err == nil && info.IsDir()
-		}
-		if isDir || docExts[strings.ToLower(filepath.Ext(name))] {
-			out = append(out, Entry{Name: name, Path: path, Dir: isDir})
-		}
-	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].Dir != out[j].Dir {
-			return out[i].Dir
-		}
-		return strings.ToLower(out[i].Name) < strings.ToLower(out[j].Name)
-	})
-	return out[:min(len(out), maxEntries)], nil
+type fileTreeEntry struct {
+	DirectoryEntry
+	key string
 }
 
-// ListDir lists a folder for the file tree.
-func (h *Host) ListDir(dir string) ([]Entry, error) { return listDir(dir) }
+func compareFileTreeEntries(a, b fileTreeEntry) int {
+	if a.Dir != b.Dir {
+		if a.Dir {
+			return -1
+		}
+		return 1
+	}
+	if order := strings.Compare(a.key, b.key); order != 0 {
+		return order
+	}
+	return strings.Compare(a.Name, b.Name)
+}
+
+// Roll the greatest retained entry back to the root of the max heap.
+func siftFileTreeEntry(entries []fileTreeEntry, root int) {
+	entry := entries[root]
+	for child := root*2 + 1; child < len(entries); child = root*2 + 1 {
+		if next := child + 1; next < len(entries) && compareFileTreeEntries(entries[child], entries[next]) < 0 {
+			child = next
+		}
+		if compareFileTreeEntries(entry, entries[child]) >= 0 {
+			break
+		}
+		entries[root] = entries[child]
+		root = child
+	}
+	entries[root] = entry
+}
+
+// listDir lists the folders and documents of a folder, folders first,
+// without what is hidden.
+func listDir(dir, known string) (DirectoryListing, error) {
+	f, err := os.Open(dir)
+	if err != nil {
+		return DirectoryListing{}, err
+	}
+	defer f.Close()
+	var entries []fileTreeEntry
+	var capped bool
+	for {
+		items, err := f.ReadDir(maxEntries)
+		if err != nil && err != io.EOF {
+			return DirectoryListing{}, err
+		}
+		if entries == nil {
+			entries = make([]fileTreeEntry, 0, len(items))
+		}
+		for _, item := range items {
+			name := item.Name()
+			if strings.HasPrefix(name, ".") {
+				continue
+			}
+			isDir := item.IsDir()
+			if item.Type()&os.ModeSymlink != 0 {
+				info, err := os.Stat(filepath.Join(dir, name))
+				isDir = err == nil && info.IsDir()
+			}
+			if !isDir && !isDocumentName(name) {
+				continue
+			}
+			entry := fileTreeEntry{DirectoryEntry{Name: name, Dir: isDir}, strings.ToLower(name)}
+			if len(entries) < maxEntries {
+				entries = append(entries, entry)
+				continue
+			}
+			// Only folders larger than the visible limit need a heap.
+			if !capped {
+				for root := len(entries)/2 - 1; root >= 0; root-- {
+					siftFileTreeEntry(entries, root)
+				}
+				capped = true
+			}
+			if compareFileTreeEntries(entry, entries[0]) < 0 {
+				entries[0] = entry
+				siftFileTreeEntry(entries, 0)
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+	}
+	slices.SortFunc(entries, compareFileTreeEntries)
+	// Keep the host platform's path joining rules, and send the directory only once.
+	prefix := directoryPrefix(dir)
+	hash := sha256.New()
+	var kind [2]byte // A zero byte marks the end of the filename, followed by its kind.
+	hash.Write([]byte(prefix))
+	hash.Write(kind[:1])
+	for _, entry := range entries {
+		kind[1] = 0
+		if entry.Dir {
+			kind[1] = 1
+		}
+		hash.Write([]byte(entry.Name))
+		hash.Write(kind[:])
+	}
+	version := hex.EncodeToString(hash.Sum(nil))
+	if version == known {
+		return DirectoryListing{Version: version, Entries: []DirectoryEntry{}}, nil
+	}
+	out := make([]DirectoryEntry, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.DirectoryEntry
+	}
+	return DirectoryListing{Version: version, Prefix: prefix, Entries: out}, nil
+}
+
+// ListDir lists a folder for the file tree, using its last rendered version.
+func (h *Host) ListDir(dir, known string) (DirectoryListing, error) { return listDir(dir, known) }
 
 // ChooseFolder asks for the folder the file tree shows, "" when canceled.
 func (h *Host) ChooseFolder(ctx context.Context) (string, error) {

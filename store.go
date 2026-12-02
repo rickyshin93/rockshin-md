@@ -1,17 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
+	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unsafe"
 
 	"github.com/rickyshin93/rockshin-md/locales"
 )
@@ -38,11 +39,12 @@ type Doc struct {
 	// document had such text: saving would lose one of the two.
 	Conflict bool `json:"conflict"`
 
-	text  string
-	saved [sha256.Size]byte // of the file's content, as last read or written
-	mtime time.Time
-	size  int64
-	draft string // where an untitled document's text is kept between runs
+	text     string
+	saved    [sha256.Size]byte // of the file's content, as last read or written
+	mtime    time.Time
+	size     int64
+	draft    string // where an untitled document's text is kept between runs
+	deferred bool   // a restored file or draft whose text will be read when first needed
 }
 
 // Store holds the open documents and does their file work: it reads and
@@ -90,67 +92,159 @@ func (s *Store) Text(id int) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := d.load(); err != nil {
+		return "", err
+	}
 	return d.text, nil
 }
 
 // New opens an untitled document, named apart from the other untitled ones.
-func (s *Store) New() Doc { return s.restore("", "") }
+func (s *Store) New() Doc { return s.restore("", "", false) }
 
 // restore opens an untitled document with the text of a draft; without a
-// draft, an empty one.
-func (s *Store) restore(draft, name string) Doc {
+// draft, an empty one. Background drafts load their text when first used.
+func (s *Store) restore(draft, name string, deferred bool) Doc {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := &Doc{Name: name, draft: draft}
 	if draft == "" {
 		d.draft = filepath.Join(s.dir, fmt.Sprintf("%d.md", time.Now().UnixNano()))
+	} else if deferred {
+		if info, err := os.Stat(draft); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
+			d.deferred, d.Edited = true, true
+		}
 	} else if b, err := os.ReadFile(draft); err == nil {
 		d.text = string(b)
+		d.Edited = len(b) != 0
 	}
-	for n := 1; d.Name == ""; n++ {
-		name := "未命名"
-		if n > 1 {
-			name = fmt.Sprintf("未命名 %d", n)
+	if d.Name == "" {
+		names := make(map[string]struct{})
+		for _, other := range s.docs {
+			if other.Path == "" {
+				names[other.Name] = struct{}{}
+			}
 		}
-		if !slices.ContainsFunc(slices.Collect(maps.Values(s.docs)), func(o *Doc) bool { return o.Path == "" && o.Name == name }) {
-			d.Name = name
+		for n := 1; ; n++ {
+			name := "未命名"
+			if n > 1 {
+				name = fmt.Sprintf("未命名 %d", n)
+			}
+			if _, exists := names[name]; !exists {
+				d.Name = name
+				break
+			}
 		}
 	}
-	d.Edited = d.text != ""
 	return *s.add(d)
+}
+
+func documentInfo(path string) (os.FileInfo, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if info.Size() > maxDoc {
+		return nil, errors.New(locales.DocumentTooLarge())
+	}
+	return info, nil
+}
+
+func readDocument(path string) (string, [sha256.Size]byte, time.Time, error) {
+	var saved [sha256.Size]byte
+	f, err := os.Open(path)
+	if err != nil {
+		return "", saved, time.Time{}, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return "", saved, time.Time{}, err
+	}
+	if info.Size() > maxDoc {
+		return "", saved, time.Time{}, errors.New(locales.DocumentTooLarge())
+	}
+	data := bytes.NewBuffer(make([]byte, 0, int(info.Size())+bytes.MinRead))
+	if _, err := data.ReadFrom(io.LimitReader(f, maxDoc+1)); err != nil {
+		return "", saved, time.Time{}, err
+	}
+	if data.Len() > maxDoc {
+		return "", saved, time.Time{}, errors.New(locales.DocumentTooLarge())
+	}
+	b := data.Bytes()
+	saved = sha256.Sum256(b)
+	// Small documents do not need to keep the buffer's spare capacity.
+	if len(b) < bytes.MinRead {
+		return string(b), saved, info.ModTime(), nil
+	}
+	// This buffer is never reused or exposed as bytes. Its contents become the immutable document text.
+	return unsafe.String(unsafe.SliceData(b), len(b)), saved, info.ModTime(), nil
+}
+
+func (d *Doc) acceptDisk(text string, saved [sha256.Size]byte, mtime time.Time) {
+	d.text, d.saved, d.mtime, d.size = text, saved, mtime, int64(len(text))
+	d.Edited, d.Conflict, d.deferred = false, false, false
 }
 
 // read loads a document's file into it.
 func (d *Doc) read() error {
-	info, err := os.Stat(d.Path)
+	text, saved, mtime, err := readDocument(d.Path)
 	if err != nil {
 		return err
 	}
-	if info.Size() > maxDoc {
-		return errors.New(locales.DocumentTooLarge())
+	d.acceptDisk(text, saved, mtime)
+	return nil
+}
+
+func (d *Doc) load() error {
+	if !d.deferred {
+		return nil
 	}
-	b, err := os.ReadFile(d.Path)
+	if d.Path != "" {
+		return d.read()
+	}
+	b, err := os.ReadFile(d.draft)
 	if err != nil {
 		return err
 	}
-	d.text, d.saved, d.mtime, d.size = string(b), sha256.Sum256(b), info.ModTime(), int64(len(b))
-	d.Edited, d.Conflict = false, false
+	d.text, d.Edited, d.deferred = string(b), len(b) != 0, false
 	return nil
 }
 
 // Open opens the document of a file, or returns the one that is open.
 func (s *Store) Open(path string) (Doc, error) {
+	return s.open(path, false)
+}
+
+// openDeferred restores a session tab without reading its file's contents.
+func (s *Store) openDeferred(path string) (Doc, error) {
+	return s.open(path, true)
+}
+
+func (s *Store) open(path string, deferred bool) (Doc, error) {
 	path, _ = filepath.Abs(path)
 	path = canon(path)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range s.docs {
 		if d.Path == path {
+			if !deferred {
+				if err := d.load(); err != nil {
+					return Doc{}, err
+				}
+			}
 			return *d, nil
 		}
 	}
-	d := &Doc{Path: path, Name: filepath.Base(path)}
-	if err := d.read(); err != nil {
+	d := &Doc{Path: path, Name: filepath.Base(path), deferred: deferred}
+	if deferred {
+		info, err := documentInfo(path)
+		if err != nil {
+			return Doc{}, err
+		}
+		if !info.Mode().IsRegular() {
+			return Doc{}, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+		}
+	} else if err := d.read(); err != nil {
 		return Doc{}, err
 	}
 	return *s.add(d), nil
@@ -164,11 +258,18 @@ func (s *Store) Set(id int, text string) (Doc, error) {
 	if err != nil {
 		return Doc{}, err
 	}
+	if err := d.load(); err != nil {
+		return Doc{}, err
+	}
+	if d.text == text {
+		return *d, nil
+	}
 	d.text = text
 	if d.Path == "" {
 		d.Edited = text != ""
+		d.mtime = time.Time{} // text changed since the last draft write
 	} else {
-		d.Edited = sha256.Sum256([]byte(text)) != d.saved
+		d.Edited = int64(len(text)) != d.size || sha256.Sum256([]byte(text)) != d.saved
 	}
 	return *d, nil
 }
@@ -177,10 +278,17 @@ func (s *Store) Set(id int, text string) (Doc, error) {
 // last read or wrote: other content, or gone.
 func (d *Doc) changed() bool {
 	info, err := os.Stat(d.Path)
+	return d.changedSince(info, err)
+}
+
+func (d *Doc) changedSince(info os.FileInfo, err error) bool {
 	if err != nil {
 		return true
 	}
-	if info.ModTime().Equal(d.mtime) && info.Size() == d.size {
+	if info.Size() != d.size {
+		return true
+	}
+	if info.ModTime().Equal(d.mtime) {
 		return false
 	}
 	b, err := os.ReadFile(d.Path)
@@ -201,23 +309,44 @@ func (s *Store) Save(id int, force bool) (Doc, error) {
 	if err != nil {
 		return Doc{}, err
 	}
-	if d.Path == "" {
-		if d.text == "" {
-			os.Remove(d.draft)
+	if d.deferred {
+		if !force {
 			return *d, nil
 		}
-		os.MkdirAll(filepath.Dir(d.draft), 0o755)
-		return *d, writeFile(d.draft, d.text)
-	}
-	if !force && (d.Conflict || d.changed()) {
-		d.Conflict = d.Edited
-		if d.Edited {
-			return *d, errConflict
+		if err := d.load(); err != nil {
+			return *d, err
 		}
-		return *d, nil // nothing of ours to write: Check takes the file's text
+	}
+	if d.Path == "" {
+		if d.text == "" {
+			if err := os.Remove(d.draft); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return *d, err
+			}
+			return *d, nil
+		}
+		if !force && !d.mtime.IsZero() {
+			if info, err := os.Stat(d.draft); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(d.text)) && info.ModTime().Equal(d.mtime) {
+				return *d, nil
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(d.draft), 0o755); err != nil {
+			return *d, err
+		}
+		if err := writeFile(d.draft, d.text); err != nil {
+			return *d, err
+		}
+		if info, err := os.Stat(d.draft); err == nil {
+			d.mtime = info.ModTime()
+		}
+		return *d, nil
 	}
 	if !d.Edited && !force {
+		d.Conflict = false
 		return *d, nil
+	}
+	if !force && (d.Conflict || d.changed()) {
+		d.Conflict = true
+		return *d, errConflict
 	}
 	err = d.write(d.Path)
 	return *d, err
@@ -251,6 +380,9 @@ func (s *Store) SaveAs(id int, path string) (Doc, error) {
 			return *d, errors.New(locales.FileAlreadyOpen())
 		}
 	}
+	if err := d.load(); err != nil {
+		return *d, err
+	}
 	if err := d.write(path); err != nil {
 		return *d, err
 	}
@@ -268,20 +400,39 @@ func (s *Store) Check(id int) (doc Doc, reloaded bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.docs[id]
-	if d == nil || d.Path == "" || !d.changed() {
-		if d != nil {
-			return *d, false
-		}
+	if d == nil {
 		return Doc{}, false
 	}
-	if d.Edited {
-		d.Conflict = true
+	if d.Path == "" || d.deferred {
 		return *d, false
 	}
-	if err := d.read(); err != nil { // deleted: what the user has is now all there is
+	info, err := os.Stat(d.Path)
+	if err == nil && info.Size() == d.size && info.ModTime().Equal(d.mtime) {
+		return *d, false
+	}
+	if d.Edited || d.size > maxDoc {
+		if !d.changedSince(info, err) {
+			return *d, false
+		}
+		if d.Edited {
+			d.Conflict = true
+			return *d, false
+		}
+	}
+	if err != nil { // what the user has is now all there is
 		d.Edited, d.Conflict = true, true
 		return *d, false
 	}
+	text, saved, mtime, err := readDocument(d.Path)
+	if err != nil {
+		d.Edited, d.Conflict = true, true
+		return *d, false
+	}
+	if saved == d.saved {
+		d.mtime, d.size = mtime, int64(len(text))
+		return *d, false
+	}
+	d.acceptDisk(text, saved, mtime)
 	return *d, true
 }
 
@@ -404,7 +555,7 @@ func (s *Store) sessionTab(id int) (sessionTab, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d := s.docs[id]
-	if d == nil || (d.Path == "" && d.text == "") {
+	if d == nil || (d.Path == "" && !d.Edited) {
 		return sessionTab{}, false // an empty untitled document is not worth bringing back
 	}
 	if d.Path != "" {
@@ -423,5 +574,9 @@ func readSession(file string) session {
 
 func writeSession(file string, s session) error {
 	b, _ := json.MarshalIndent(s, "", "  ")
+	// Restoring a window or saving an edit can leave the session unchanged.
+	if old, err := os.ReadFile(file); err == nil && bytes.Equal(old, b) {
+		return nil
+	}
 	return writeFile(file, string(b))
 }

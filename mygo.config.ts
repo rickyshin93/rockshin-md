@@ -9,6 +9,7 @@ export default defineConfig({
   publisher: 'Rockshin',
   license: pkg.license,
   resources: ['LICENSE'],
+  resourcesExclude: ['icon.png', 'icon.icns'],
   updates: {
     github: 'rickyshin93/rockshin-md',
     publicKey: 'QgB0fKE5DA5jEv1Z/jC1UTpgh/SIJ0P2hiqmCchosss=',
@@ -22,5 +23,5 @@ export default defineConfig({
   i18n: { dir: 'locales', source: 'en' },
   out: 'build',
   fileAssociations: [{ ext: ['md', 'markdown'], name: 'Markdown Document', mimeType: 'text/markdown' }],
-  macos: { minimumSystemVersion: '13.0' },
+  macos: { minimumSystemVersion: '13.0', icon: 'resources/icon.icns' },
 });

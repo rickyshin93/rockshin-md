@@ -1,5 +1,8 @@
-import proseCss from './prose.css?raw';
-import { renderDocument } from './render';
+import { classHighlighter, highlightCode } from '@lezer/highlight';
+import { loadCodeLanguage } from './code-language';
+import pageCss from './export.css?inline';
+import proseCss from './prose.css?inline';
+import { loadKatex, loadMarkdown, renderMermaid } from './render';
 
 /**
  * Lays the document out for print in #print, which the print style sheet
@@ -8,23 +11,35 @@ import { renderDocument } from './render';
 export async function preparePrint(text: string) {
   document.getElementById('print')?.remove();
   const el = Object.assign(document.createElement('article'), { id: 'print', className: 'prose' });
-  el.append(await renderDocument(text));
+  const frag = (await loadMarkdown()).renderBlock(text);
+  await renderDocument(frag);
+  el.append(frag);
   document.body.append(el);
-  await Promise.all([...el.querySelectorAll('img')].map((img) => img.complete || new Promise((done) => {
-    img.onload = img.onerror = done;
-    setTimeout(done, 8000);
-  })));
+  const fonts = el.querySelector('.katex')
+    ? [...document.fonts].filter((f) => f.family.includes('KaTeX')).map((f) => f.load().catch(() => {}))
+    : [];
+  await Promise.all([waitForImages(el), ...fonts]);
 }
 
-const pageCss = `
-:root { color-scheme: light dark; --bg: #fff; --fg: #1f2328; --muted: #6e7781; --faint: #c4cad1; --line: #e4e7ea; --accent: #0969da; --danger: #cf222e; --code-bg: #f5f6f8;
-  --tk-keyword: #cf222e; --tk-string: #0a3069; --tk-number: #0550ae; --tk-comment: #6e7781; --tk-type: #953800; --tk-def: #8250df; --tk-prop: #116329;
-  --sans: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", "Segoe UI", "Microsoft YaHei", sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
-@media (prefers-color-scheme: dark) { :root { --bg: #1c1c1e; --fg: #e2e3e6; --muted: #8d949e; --faint: #4a4f57; --line: #303136; --accent: #58a6ff; --danger: #ff7b72; --code-bg: #26272b;
-  --tk-keyword: #ff7b72; --tk-string: #a5d6ff; --tk-number: #79c0ff; --tk-comment: #8b949e; --tk-type: #ffa657; --tk-def: #d2a8ff; --tk-prop: #7ee787; } }
-body { margin: 0; background: var(--bg); color: var(--fg); font: 16px/1.7 var(--sans); -webkit-font-smoothing: antialiased; }
-.prose { max-width: 860px; margin: 0 auto; padding: 48px 32px 96px; }
-`;
+async function waitForImages(el: HTMLElement) {
+  const images = [...el.querySelectorAll('img')].filter((img) => !img.complete);
+  if (!images.length) return;
+  const events = new AbortController();
+  const loaded = Promise.all(images.map((img) => new Promise<void>((done) => {
+    const finish = () => done();
+    const listener = { once: true, signal: events.signal };
+    img.addEventListener('load', finish, listener);
+    img.addEventListener('error', finish, listener);
+  })));
+  let timer = 0;
+  try {
+    await Promise.race([loaded, new Promise<void>((done) => { timer = setTimeout(done, 8000); })]);
+  } finally {
+    clearTimeout(timer);
+    events.abort();
+  }
+}
+
 const escape = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /**
@@ -33,20 +48,107 @@ const escape = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};
  */
 export async function buildHTML(text: string, title: string): Promise<string> {
   const body = Object.assign(document.createElement('article'), { className: 'prose' });
-  body.append(await renderDocument(text));
-  await Promise.all([...body.querySelectorAll('img')].map(async (img) => {
+  const frag = (await loadMarkdown()).renderBlock(text);
+  const embedded = new Map<string, Promise<string>>();
+  const [, diagrams] = await Promise.all([embedImages(frag, embedded), renderDocument(frag)]);
+  body.append(frag);
+  // Diagrams can add image elements of their own.
+  await Promise.all(diagrams.map((diagram) => embedImages(diagram, embedded)));
+  const math = body.querySelector('.katex') ? '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">\n' : '';
+  return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${escape(title)}</title>\n${math}<style>${pageCss}${proseCss}</style>\n</head>\n<body>\n${body.outerHTML}\n</body>\n</html>\n`;
+}
+
+async function embedImages(root: ParentNode, embedded: Map<string, Promise<string>>) {
+  await Promise.all(Array.from(root.querySelectorAll('img'), async (img) => {
     const src = img.getAttribute('src') ?? '';
     if (!src.startsWith('img://')) return;
     try {
-      const blob = await (await fetch(src)).blob();
-      img.src = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result as string);
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(blob);
-      });
+      let data = embedded.get(src);
+      if (!data) embedded.set(src, data = imageDataURL(src));
+      img.src = await data;
     } catch { /* an image that can't be read stays a link to its file */ }
   }));
-  const math = body.querySelector('.katex') ? '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">\n' : '';
-  return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${escape(title)}</title>\n${math}<style>${pageCss}${proseCss}</style>\n</head>\n<body>\n${body.outerHTML}\n</body>\n</html>\n`;
+}
+
+async function imageDataURL(src: string) {
+  const blob = await (await fetch(src)).blob();
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** Highlights the text of a code element with the language's parser, as the editor does. */
+async function highlight(code: Element, lang: string) {
+  const support = await loadCodeLanguage(lang);
+  if (!support) return;
+  const text = code.textContent ?? '';
+  const rendered = document.createDocumentFragment();
+  highlightCode(text, support.language.parser.parse(text), classHighlighter, (t, cls) => {
+    if (!cls) return rendered.append(t);
+    const span = document.createElement('span');
+    span.className = cls;
+    span.textContent = t;
+    rendered.append(span);
+  }, () => rendered.append('\n'));
+  code.replaceChildren(rendered);
+}
+
+/** Renders a whole document for print: highlighted code, diagrams, math and task lists. */
+async function renderDocument(frag: DocumentFragment) {
+  const math = frag.querySelector('.math-inline, .math-block') && loadKatex();
+  for (const li of frag.querySelectorAll('li')) {
+    const node = li.firstChild?.nodeName === 'P' ? li.firstChild.firstChild : li.firstChild;
+    const m = node instanceof Text ? /^\[([ xX])\]\s/.exec(node.data) : null;
+    if (!m) continue;
+    (node as Text).data = (node as Text).data.slice(m[0].length);
+    const box = document.createElement('span');
+    box.className = m[1] === ' ' ? 'box' : 'box checked';
+    node!.before(box);
+    li.classList.add('task');
+  }
+  // `[toc]` on a line of its own becomes the list of the headings, linked to them.
+  const tocs = [...frag.querySelectorAll('p')].filter((p) => p.textContent?.trim().toLowerCase() === '[toc]');
+  if (tocs.length) {
+    const hs = [...frag.querySelectorAll('h1, h2, h3, h4, h5, h6')], top = Math.min(...hs.map((h) => Number(h.tagName[1])));
+    hs.forEach((h, i) => { h.id = `toc-${i}`; });
+    for (const p of tocs) {
+      const nav = Object.assign(document.createElement('nav'), { className: 'toc' });
+      nav.append(...hs.map((h, i) => {
+        const a = Object.assign(document.createElement('a'), { textContent: h.textContent, href: `#toc-${i}` });
+        a.style.paddingLeft = `${(Number(h.tagName[1]) - top) * 1.4}em`;
+        return a;
+      }));
+      p.replaceWith(nav);
+    }
+  }
+  const highlighted = new Map<string, Promise<Element>>();
+  const diagrams: HTMLElement[] = [];
+  const codeBlocks = Array.from(frag.querySelectorAll('pre > code'), async (code) => {
+    const lang = /language-(\S+)/.exec(code.className)?.[1] ?? '';
+    try {
+      if (lang !== 'mermaid') {
+        if (!lang) return;
+        const key = `${lang}\0${code.textContent ?? ''}`;
+        let job = highlighted.get(key);
+        if (!job) highlighted.set(key, job = highlight(code, lang).then(() => code));
+        const first = await job;
+        if (first !== code) {
+          const copy = document.createDocumentFragment();
+          for (const child of first.childNodes) copy.append(child.cloneNode(true));
+          code.replaceChildren(copy);
+        }
+        return;
+      }
+      const div = document.createElement('div');
+      div.className = 'mermaid';
+      div.innerHTML = await renderMermaid(code.textContent ?? '', false);
+      code.parentElement!.replaceWith(div);
+      diagrams.push(div);
+    } catch { /* code or a diagram that can't be rendered stays as source */ }
+  });
+  await Promise.all([math, ...codeBlocks]);
+  return diagrams;
 }

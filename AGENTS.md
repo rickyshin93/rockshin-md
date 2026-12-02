@@ -22,7 +22,7 @@
 - `src/main.ts`：标签栏与文稿切换——一个窗口只有一个编辑器，每个标签页保留自己的 `EditorState`（文本、撤销历史、选区）和滚动位置。
 - `src/settings.ts`：页面侧的设置对象，编辑器插件运行时直接读它（专注 / 打字机 / 拼写检查），所以切标签不用逐个状态重配；`src/prefs.ts` 设置面板，`src/palette.ts` 快速打开。
 - `src/prose.css`：渲染后 Markdown 与代码配色的样式，应用、打印、导出 HTML 共用一份。
-- `src/render.ts`：markdown-it、消毒、mermaid 缓存、KaTeX、代码高亮；`src/export.ts`：打印 DOM；`src/export.ts` 还负责单文件 HTML；`src/sidebar.ts`：侧边栏（文件树 + 大纲 + 搜索）。
+- `src/render.ts`：按需加载 Markdown 渲染器、Mermaid 缓存、KaTeX；`src/markdown.ts`：markdown-it 与 HTML 消毒；`src/export.ts`：打印 DOM、代码高亮和单文件 HTML；`src/sidebar.ts`：侧边栏（文件树 + 大纲 + 搜索）。
 - 界面文案统一放在 `locales/en.json` 和 `locales/zh-Hans.json`。`src/mygo.ts`、`src/locales.ts` 和 `locales/catalog_gen.go` 由 `mygo generate` 生成，不手改。
 
 ## 约定
@@ -32,7 +32,7 @@
 
 - Markdown 源文本是唯一真相，编辑器不做 AST 往返序列化，打开再保存不改动用户没碰过的字节（保留 CRLF）。
 - 行内装饰只遍历 `view.visibleRanges`；块级挂件只看顶层节点，且按事务增量更新（`blocks.ts` 的 `update`），`blocks.test.ts` 用随机编辑保证增量结果等于全量重建。新增块类型时守住这两条，别做全文扫描。
-- 所有进 `innerHTML` 的 Markdown 产物必须过 `render.ts` 的 `toFragment`（DOMPurify）。页面是受信任页面，能调 Go。
+- 所有进 `innerHTML` 的 Markdown 产物必须过 `markdown.ts` 的 `toFragment`（DOMPurify）。页面是受信任页面，能调 Go。
 - 重依赖（mermaid、KaTeX、语言包）一律动态 `import()`，不进首屏包。
 - 图片：粘贴/拖入存到文稿同级的图片文件夹（设置项，默认 `assets/`），文中写相对路径；缩放过的图片写成 `<img width>`；本地图片经 `img://localhost/<绝对路径>` 加载，Go 侧只放行图片扩展名。
 - 标题栏一行：红绿灯（Go 里 `TrafficLightPosition`）、侧栏按钮、标签、新建按钮都在 40 px 的中线上；右侧始终留至少 96 px 空白用来拖动和双击缩放，别再往这一行塞东西。

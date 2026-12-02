@@ -1,0 +1,17 @@
+<dialog id="prefs">
+  <form method="dialog">
+    <h2 data-i18n="settings">Settings</h2>
+    <label><span data-i18n="language">Language</span> <select name="language"><option value="" data-i18n="system">Follow System</option><option value="en" lang="en">English</option><option value="zh-Hans" lang="zh-Hans">简体中文</option></select></label>
+    <label><span data-i18n="theme">Theme</span> <select name="theme"><option value="default" data-i18n="themeDefault">Default</option><option value="paper" data-i18n="themePaper">Paper</option><option value="graphite" data-i18n="themeGraphite">Graphite</option><option value="mist" data-i18n="themeMist">Mist</option></select></label>
+    <label><span data-i18n="appearance">Appearance</span> <select name="appearance"><option value="system" data-i18n="system">Follow System</option><option value="light" data-i18n="light">Light</option><option value="dark" data-i18n="dark">Dark</option></select></label>
+    <label><span data-i18n="fontSize">Font Size</span> <span><input name="fontSize" type="range" min="12" max="24" step="1"><output></output></span></label>
+    <label><span data-i18n="lineWidth">Line Width</span> <span><input name="lineWidth" type="range" min="560" max="1400" step="20"><output></output></span></label>
+    <label><span data-i18n="fullWidth">Fill Window</span> <input name="fullWidth" type="checkbox"></label>
+    <label><span data-i18n="autosave">Autosave</span> <input name="autosave" type="checkbox"></label>
+    <label><span data-i18n="spellcheck">Spell Check</span> <input name="spellcheck" type="checkbox"></label>
+    <label><span data-i18n="focusMode">Focus Mode</span> <input name="focus" type="checkbox"></label>
+    <label><span data-i18n="typewriter">Typewriter Mode</span> <input name="typewriter" type="checkbox"></label>
+    <label><span data-i18n="imageFolder">Image Folder</span> <input name="imageDir" type="text" spellcheck="false"></label>
+    <footer><button type="button" id="prefs-css" data-i18n="customCss">Custom CSS…</button><button data-i18n="done">Done</button></footer>
+  </form>
+</dialog>

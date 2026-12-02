@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,6 +28,112 @@ func read(t *testing.T, path string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+func TestStoreReadsExactBytesBeforeCheckingExternalChanges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "mixed.md")
+	text := strings.Repeat("中文\x00\xff\r\n", 20_000) + "last line"
+	write(t, path, text)
+	s := newStore(dir)
+	doc, err := s.Open(path)
+	if err != nil || doc.text != text {
+		t.Fatalf("open copied %d of %d bytes: %v", len(doc.text), len(text), err)
+	}
+	stamp := time.Now().Add(time.Second)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if after, reloaded := s.Check(doc.ID); reloaded || after.Conflict || after.text != text {
+		t.Fatalf("touch changed the document: reloaded=%v conflict=%v bytes=%d", reloaded, after.Conflict, len(after.text))
+	}
+	text = "changed" + text
+	write(t, path, text)
+	if after, reloaded := s.Check(doc.ID); !reloaded || after.Conflict || after.text != text {
+		t.Fatalf("reload lost data: reloaded=%v conflict=%v bytes=%d", reloaded, after.Conflict, len(after.text))
+	}
+	if err := os.Truncate(path, maxDoc+1); err != nil {
+		t.Fatal(err)
+	}
+	if after, reloaded := s.Check(doc.ID); reloaded || !after.Conflict || after.text != text {
+		t.Fatalf("oversize file replaced current text: reloaded=%v conflict=%v bytes=%d", reloaded, after.Conflict, len(after.text))
+	}
+}
+
+func TestStoreRestoresBackgroundFileOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "background.md")
+	write(t, path, "before\r\n")
+	s := newStore(dir)
+	doc, err := s.openDeferred(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "after\r\n")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, reloaded := s.Check(doc.ID); reloaded {
+		t.Fatal("checking focus read a background file")
+	}
+	if _, err := s.Save(doc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Text(doc.ID); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("first access to a missing file: %v", err)
+	}
+	write(t, path, "after\r\n")
+	if reopened, err := s.Open(path); err != nil || reopened.ID != doc.ID {
+		t.Fatalf("opening a restored tab: %+v, %v", reopened, err)
+	}
+	if text, err := s.Text(doc.ID); err != nil || text != "after\r\n" {
+		t.Fatalf("loaded %q, %v", text, err)
+	}
+	s.Set(doc.ID, "our edit\r\n")
+	write(t, path, "external edit\r\n")
+	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) || read(t, path) != "external edit\r\n" {
+		t.Fatalf("save overwrote a newer file: %v", err)
+	}
+}
+
+func TestStoreCleanSaveLeavesExternalChanges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "external.md")
+	write(t, path, "original\r\n")
+	s := newStore(dir)
+	doc, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "changed outside\r\n")
+	if _, err := s.Save(doc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if after, reloaded := s.Check(doc.ID); !reloaded || after.text != "changed outside\r\n" {
+		t.Fatalf("focus check: %+v, reloaded=%v", after, reloaded)
+	}
+}
+
+func TestStoreChecksSameSizeExternalChanges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.md")
+	write(t, path, "one\r\n")
+	s := newStore(dir)
+	doc, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if _, reloaded := s.Check(doc.ID); reloaded {
+		t.Fatal("touching a file caused a reload")
+	}
+	write(t, path, "two\r\n")
+	if got, reloaded := s.Check(doc.ID); !reloaded || got.Edited || got.text != "two\r\n" {
+		t.Fatalf("same-size edit: reloaded=%v edited=%v text=%q", reloaded, got.Edited, got.text)
+	}
 }
 
 func TestStoreOpenSave(t *testing.T) {
@@ -147,7 +254,7 @@ func TestStoreUntitled(t *testing.T) {
 
 	// The next run brings it back, and saving it for real ends the draft.
 	next := newStore(filepath.Join(dir, "drafts"))
-	doc := next.restore(tab.Draft, tab.Name)
+	doc := next.restore(tab.Draft, tab.Name, false)
 	if text, _ := next.Text(doc.ID); text != "draft text" || !doc.Edited || doc.Name != "未命名" {
 		t.Fatalf("restored %+v %q", doc, text)
 	}
@@ -171,6 +278,82 @@ func TestStoreUntitled(t *testing.T) {
 	}
 }
 
+func TestStoreRestoresBackgroundDraftOnDemand(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "draft.md")
+	original := "# Draft\r\n\r\nKeep this text.\r\n"
+	write(t, path, original)
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(dir)
+	doc := s.restore(path, "未命名 2", true)
+	if !doc.Edited || !doc.deferred || doc.text != "" || doc.Name != "未命名 2" {
+		t.Fatalf("restored draft: %+v", doc)
+	}
+	if tab, ok := s.sessionTab(doc.ID); !ok || tab.Draft != path || tab.Name != doc.Name {
+		t.Fatalf("unopened draft missing from session: %+v", tab)
+	}
+	if saved, err := s.Save(doc.ID, false); err != nil || !saved.deferred {
+		t.Fatalf("saving an unopened draft: %+v, %v", saved, err)
+	}
+	if after, err := os.Stat(path); err != nil || !after.ModTime().Equal(before.ModTime()) || read(t, path) != original {
+		t.Fatalf("unopened draft was rewritten: %v", err)
+	}
+	if text, err := s.Text(doc.ID); err != nil || text != original {
+		t.Fatalf("opened draft: %q, %v", text, err)
+	}
+	if _, err := s.Set(doc.ID, original+"Edited\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(doc.ID, false); err != nil || read(t, path) != original+"Edited\r\n" {
+		t.Fatalf("saving the opened draft: %v", err)
+	}
+	if missing := s.restore(filepath.Join(dir, "absent.md"), "缺失", true); missing.Edited || missing.deferred {
+		t.Fatalf("restored missing draft: %+v", missing)
+	}
+	empty := filepath.Join(dir, "empty.md")
+	write(t, empty, "")
+	if doc := s.restore(empty, "空", true); doc.Edited || doc.deferred {
+		t.Fatalf("restored empty draft: %+v", doc)
+	}
+}
+
+func TestStoreDoesNotRewriteUnchangedDraft(t *testing.T) {
+	s := newStore(t.TempDir())
+	doc := s.New()
+	if _, err := s.Set(doc.ID, "draft text\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(doc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	first, err := os.Stat(doc.draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(doc.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	second, err := os.Stat(doc.draft)
+	if err != nil || !os.SameFile(first, second) {
+		t.Fatalf("unchanged draft replaced: %v", err)
+	}
+	if err := os.Remove(doc.draft); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(doc.ID, false); err != nil || read(t, doc.draft) != "draft text\r\n" {
+		t.Fatalf("deleted draft not restored: %v", err)
+	}
+	if _, err := s.Set(doc.ID, "newer text\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(doc.ID, false); err != nil || read(t, doc.draft) != "newer text\r\n" {
+		t.Fatalf("changed draft not saved: %v", err)
+	}
+}
+
 func TestSession(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "session.json")
 	want := session{Windows: []sessionWindow{{Tabs: []sessionTab{{Path: "/a.md"}, {Draft: "/d/1.md", Name: "未命名"}}, Active: 1}}}
@@ -183,6 +366,35 @@ func TestSession(t *testing.T) {
 	}
 	if empty := readSession(filepath.Join(t.TempDir(), "none.json")); len(empty.Windows) != 0 {
 		t.Fatalf("got %+v", empty)
+	}
+}
+
+func TestSessionSkipsUnchangedWrite(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "session.json")
+	want := session{Windows: []sessionWindow{{Tabs: []sessionTab{{Path: "/a.md"}, {Path: "/b.md"}}}}}
+	if err := writeSession(file, want); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(100, 0)
+	if err := os.Chtimes(file, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSession(file, readSession(file)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.ModTime().Equal(stamp) {
+		t.Fatal("unchanged session was rewritten")
+	}
+	want.Windows[0].Active = 1
+	if err := writeSession(file, want); err != nil {
+		t.Fatal(err)
+	}
+	if got := readSession(file); len(got.Windows) != 1 || got.Windows[0].Active != 1 {
+		t.Fatalf("changed selection was not saved: %+v", got)
 	}
 }
 

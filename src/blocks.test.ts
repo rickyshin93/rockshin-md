@@ -14,6 +14,31 @@ function dump({ decos, pieces }: ReturnType<typeof build>) {
   return out;
 }
 
+test('a selection only updates the top-level previews it touches', () => {
+  const text = 'Ordinary text.\n\n'.repeat(32);
+  const table = '| Head |\n| --- |\n| Cell |';
+  let state = EditorState.create({ doc: `${text}${table}\n\n${text}`, extensions: markdown({ base: markdownLanguage, extensions: extraSyntax }) });
+  ensureSyntaxTree(state, state.doc.length, 5000);
+  state = state.update({ effects: StateEffect.appendConfig.of(blocks) }).state;
+  const initial = state.field(blocks);
+  state = state.update({ selection: { anchor: 0, head: text.length - 1 } }).state;
+  expect(state.field(blocks)).toBe(initial);
+  state = state.update({ selection: { anchor: 0, head: state.doc.length } }).state;
+  expect(state.field(blocks).decos.size).toBe(0);
+  state = state.update({ selection: { anchor: state.doc.length } }).state;
+  expect(state.field(blocks).decos.size).toBe(1);
+  expect(dump(state.field(blocks))).toEqual(dump(build(state)));
+});
+
+test('plain text edits reuse the empty preview state', () => {
+  let state = EditorState.create({ doc: 'Ordinary text.\n\n'.repeat(32), extensions: [markdown({ base: markdownLanguage }), blocks] });
+  const empty = state.field(blocks);
+  for (const insert of ['a', 'b', 'c']) {
+    state = state.update({ changes: { from: 2, insert }, selection: { anchor: 3 } }).state;
+    expect(state.field(blocks)).toBe(empty);
+  }
+});
+
 // The field redoes only the blocks a transaction can have changed: after any edit it must hold what a fresh build gives.
 for (const first of [1, 2, 3, 4, 5, 6, 7, 8]) test(`incremental block decorations match a full build (seed ${first})`, () => {
   // The field is added once the whole document is parsed, as it is by the time anyone types.
@@ -29,11 +54,17 @@ for (const first of [1, 2, 3, 4, 5, 6, 7, 8]) test(`incremental block decoration
     const kind = rand(3);
     // Mostly small edits, and now and then a piece of the fixture, so that the document stays full of blocks.
     const insert = rand(5) ? bits[rand(bits.length)] : doc.slice(rand(doc.length), rand(doc.length) + 400);
+    const anchor = i % 2 === 0 ? state.selection.main.anchor : from;
     state = state.update(
-      kind === 0 ? { selection: { anchor: from, head: to } }
+      kind === 0 ? { selection: { anchor, head: to } }
         : kind === 1 ? { changes: { from, to, insert }, selection: { anchor: from } }
           : { changes: { from, to, insert } },
     ).state;
+    // The synchronous parse has a frame budget. Publish any remaining parse work as the view would.
+    if (syntaxTree(state).length < state.doc.length) {
+      expect(ensureSyntaxTree(state, state.doc.length, 5000)?.length).toBe(state.doc.length);
+      state = state.update({}).state;
+    }
     expect(syntaxTree(state).length).toBe(state.doc.length);
     expect(dump(state.field(blocks))).toEqual(dump(build(state)));
   }

@@ -111,7 +111,9 @@ func (h *Host) SetSettings(s Settings) error {
 	h.settings = s
 	wins := append([]*mygo.Window(nil), h.order...)
 	h.mu.Unlock()
-	mygo.Theme.SetSource(s.source())
+	if source := s.source(); source != mygo.Theme.Source() {
+		mygo.Theme.SetSource(source)
+	}
 	for _, win := range wins {
 		Changed.Emit(win, s)
 	}
