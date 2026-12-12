@@ -6,7 +6,7 @@ Editorial Ink from frontend-rails, selected 2026-11-28. Paper tones and large se
 
 ## Brand
 
-Use the generated blue Markdown icon and green accent dot. The website uses blue for links and primary actions. Use a native app screenshot with the synthetic fixture as the product image.
+Use the Rockshin family icon with a white M and mint downward arrow on sky blue. The website uses blue for links and primary actions. Use a native app screenshot with the synthetic fixture as the product image.
 
 ## Layout
 

@@ -91,6 +91,7 @@ html, body { height: 100%; margin: 0; overflow: hidden; background: var(--bg); c
 #sidebar .row { padding: 4px 8px; border-radius: 5px; color: var(--muted); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #sidebar .row:hover { background: var(--code-bg); color: var(--fg); }
 #sidebar p { margin: 8px; color: var(--faint); line-height: 1.6; }
+#outline .row { overflow: clip; }
 #outline .o1 { color: var(--fg); font-weight: 600; }
 #outline .o3 { padding-left: 20px; } #outline .o4 { padding-left: 32px; } #outline .o5 { padding-left: 44px; } #outline .o6 { padding-left: 56px; }
 #files .dir::before { content: ""; display: inline-block; margin: 0 7px 1px 0; border: 4px solid transparent; border-right-width: 0; border-left: 5px solid currentColor; opacity: .6; transition: transform .12s; }

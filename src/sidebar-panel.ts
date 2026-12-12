@@ -2,7 +2,7 @@ import { messages as t } from './locales';
 import type { EditorView } from '@codemirror/view';
 import { gotoLine } from './blocks';
 import { Host, type MenuEntry } from './mygo';
-import { documentHeadings, type Heading, parentDirectory, sameHeadings, withinDirectory } from './util';
+import { documentHeadings, type Heading, parentDirectory, withinDirectory } from './util';
 import type { SidebarOptions, SidebarState } from './sidebar';
 
 const $ = (id: string) => document.getElementById(id)!;
@@ -12,11 +12,17 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
   const { expanded } = st;
   let renaming = '', created = '', listing = 0;
   let listed: { root: string; list: HTMLElement } | undefined;
-  let outlined: readonly Heading[] | undefined;
+  const box = $('outline');
+  let outlined: readonly Heading[] = [];
+  box.onclick = (event) => {
+    const row = (event.target as Element).closest('.row');
+    if (row?.parentElement !== box) return;
+    const index = Array.prototype.indexOf.call(box.children, row);
+    gotoLine(view, outlined[index].line);
+  };
 
   function outline() {
-    const items = documentHeadings(view.state.doc), box = $('outline');
-    if (items.length && sameHeadings(outlined, items)) return;
+    const items = documentHeadings(view.state.doc), previous = outlined;
     outlined = items;
     if (!items.length) {
       const message = t.noHeadings();
@@ -24,13 +30,28 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
         box.replaceChildren(el('p', { textContent: message }));
       return;
     }
+    if (items === previous) return;
+    // Line-number shifts change jump targets, but neither the labels nor the indentation.
+    const sameRow = (a: Heading, b: Heading) => a.level === b.level && a.text === b.text;
+    let from = 0, oldEnd = previous.length, end = items.length;
+    while (from < oldEnd && from < end && sameRow(previous[from], items[from])) from++;
+    while (oldEnd > from && end > from && sameRow(previous[oldEnd - 1], items[end - 1])) { oldEnd--; end--; }
+    if (from === oldEnd && from === end) return;
+
     const rows = document.createDocumentFragment();
-    for (const h of items) {
-      const item = el('div', { className: `row o${h.level}`, textContent: h.text });
-      item.onclick = () => gotoLine(view, h.line);
-      rows.append(item);
+    for (let i = from; i < end; i++) {
+      const h = items[i];
+      rows.append(el('div', { className: `row o${h.level}`, textContent: h.text }));
     }
-    box.replaceChildren(rows);
+    if (from === 0 && oldEnd === previous.length) {
+      box.replaceChildren(rows);
+    } else {
+      const range = document.createRange();
+      range.setStart(box, from);
+      range.setEnd(box, oldEnd);
+      range.deleteContents();
+      range.insertNode(rows);
+    }
   }
 
   // What the menu of a file, a folder, or the tree's empty space does.
