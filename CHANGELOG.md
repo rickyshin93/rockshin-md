@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.7
+## 0.0.8
 
 - Right-click the document to apply formatting, insert Markdown examples, edit links, or open the document source. Right-click an image, table, or diagram to edit its source in place.
 - Preserve mixed line endings through editing, undo, replacement, saving, and external reloads.

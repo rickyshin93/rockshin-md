@@ -12,6 +12,6 @@ This patch adds in-place editing from the editor context menu and fixes document
 - PDF 和 HTML 导出使用正确文稿的图片；含公式的 HTML 内嵌样式和字体，离线也能显示。
 - 已安装的版本可通过「Rockshin MD → 检查更新…」升级。
 
-- **Apple Silicon Mac, macOS 13+** `rockshin-md-0.0.7-arm64.dmg`
-- **Windows x64 with WebView2** `rockshin-md-setup-0.0.7-amd64.exe`
+- **Apple Silicon Mac, macOS 13+** `rockshin-md-0.0.8-arm64.dmg`
+- **Windows x64 with WebView2** `rockshin-md-setup-0.0.8-amd64.exe`
 - Verify downloads with `SHA256SUMS.txt`. The Mac app is self-signed with the project's release certificate and has no Apple notarization. For help opening it, see [Apple Support](https://support.apple.com/en-us/102445). The Windows installer has no Authenticode signature.

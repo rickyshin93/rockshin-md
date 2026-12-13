@@ -22,9 +22,9 @@ const pages = [
     caption: 'Rockshin MD editing a sample document in its English interface.',
     featuresHeading: 'A workspace for plain text',
     features: [
-      ['Stay in the document', 'Move between files with tabs, the folder tree, and an outline. Search and replace directly in the editor.'],
+      ['Stay in the document', 'Move between files with tabs, the folder tree, and an outline. Right-click text, images, tables, or diagrams to edit them in place.'],
       ['See what you write', 'Preview Mermaid diagrams, math, tables, footnotes, and local images as you work.'],
-      ['Share a finished copy', 'Export PDF or a single HTML file. The Markdown source stays in your folder.'],
+      ['Share a finished copy', 'Export PDF or a single HTML file with offline math rendering. The Markdown source stays in your folder.'],
     ],
     downloadHeading: 'Download Rockshin MD', apple: 'Apple Silicon Mac', win: 'Windows x64',
     macRequirements: 'macOS 13 or later. Open the DMG and drag Rockshin MD to Applications.',
@@ -48,9 +48,9 @@ const pages = [
     download: '下载', source: '源代码', screenshot: 'editor', caption: 'Rockshin MD 打开示例文稿时的界面。',
     featuresHeading: '用纯文本写作和整理文稿',
     features: [
-      ['在多个文稿间切换', '用标签页、文件树和大纲切换文稿，在编辑器中直接查找和替换。'],
+      ['在多个文稿间切换', '用标签页、文件树和大纲切换文稿，右键正文、图片、表格或图表即可就地编辑。'],
       ['编辑时就能看排版', '即时预览 Mermaid、公式、表格、脚注和本地图片。'],
-      ['导出可分享的副本', '导出 PDF 或单文件 HTML，Markdown 原稿仍保存在自己的文件夹。'],
+      ['导出可分享的副本', '导出 PDF 或单文件 HTML，公式离线也能排版；Markdown 原稿仍保存在自己的文件夹。'],
     ],
     downloadHeading: '下载 Rockshin MD', apple: 'Apple 芯片 Mac', win: 'Windows x64',
     macRequirements: '需要 macOS 13 或以上版本。打开 DMG，再把 Rockshin MD 拖到「应用程序」。',

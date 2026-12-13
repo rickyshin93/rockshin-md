@@ -493,16 +493,27 @@ func TestStoreSaveOfLongFilenameStillReplacesAtomically(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, strings.Repeat("a", 245)+".md")
 	write(t, path, "before")
-	before, err := os.Stat(path)
+	keep, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer keep.Close()
+	before, err := keep.Stat()
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := writeFile(path, "after"); err != nil {
 		t.Fatal(err)
 	}
+	if got := read(t, path); got != "after" {
+		t.Fatalf("long filename saved %q", got)
+	}
 	after, err := os.Stat(path)
-	if err != nil || os.SameFile(before, after) || read(t, path) != "after" {
-		t.Fatalf("long filename caused in-place truncation: %v", err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.SameFile(before, after) {
+		t.Fatal("long filename caused in-place truncation")
 	}
 }
 
