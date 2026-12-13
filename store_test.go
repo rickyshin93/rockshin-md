@@ -497,10 +497,13 @@ func TestStoreSaveOfLongFilenameStillReplacesAtomically(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer keep.Close()
-	before, err := keep.Stat()
-	if err != nil {
-		t.Fatal(err)
+	before, statErr := keep.Stat()
+	closeErr := keep.Close()
+	if statErr != nil {
+		t.Fatal(statErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	if err := writeFile(path, "after"); err != nil {
 		t.Fatal(err)
