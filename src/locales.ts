@@ -104,7 +104,7 @@ export interface Messages {
    */
   customCss(): string;
   /**
-   * `Custom styles. Save this file and reopen the window to apply them. For example:`
+   * `Custom styles. Save this file and return to the editor to apply your changes.`
    */
   customCssHint(): string;
   /**
@@ -139,6 +139,18 @@ export interface Messages {
    * `Done`
    */
   done(): string;
+  /**
+   * `Edit Source Here`
+   */
+  editHere(): string;
+  /**
+   * `Edit Link Address`
+   */
+  editLinkAddress(): string;
+  /**
+   * `Edit Document Source`
+   */
+  editSource(): string;
   /**
    * `Empty Mermaid diagram`
    */
@@ -240,6 +252,10 @@ export interface Messages {
    */
   inlineCode(): string;
   /**
+   * `Insert`
+   */
+  insert(): string;
+  /**
    * `Image…`
    */
   insertImage(): string;
@@ -279,6 +295,10 @@ export interface Messages {
    * `Link`
    */
   link(): string;
+  /**
+   * `Return to Live Preview`
+   */
+  livePreview(): string;
   /**
    * `Math Block`
    */
@@ -520,6 +540,10 @@ export interface Messages {
    */
   strike(): string;
   /**
+   * `text`
+   */
+  syntaxText(): string;
+  /**
    * `Follow System`
    */
   system(): string;
@@ -651,6 +675,9 @@ const catalog = createCatalog<Messages>({
     "documentClosed": [],
     "documentTooLarge": [],
     "done": [],
+    "editHere": [],
+    "editLinkAddress": [],
+    "editSource": [],
     "emptyMermaid": [],
     "emptyToc": [],
     "exportHtml": [],
@@ -676,6 +703,7 @@ const catalog = createCatalog<Messages>({
     "images": [],
     "imagesRemoved": ["count"],
     "inlineCode": [],
+    "insert": [],
     "insertImage": [],
     "invalidLanguage": [],
     "invalidName": [],
@@ -686,6 +714,7 @@ const catalog = createCatalog<Messages>({
     "lineNumber": ["line"],
     "lineWidth": [],
     "link": [],
+    "livePreview": [],
     "mathBlock": [],
     "nameTaken": ["name"],
     "newFile": [],
@@ -746,6 +775,7 @@ const catalog = createCatalog<Messages>({
     "spellcheck": [],
     "startWriting": [],
     "strike": [],
+    "syntaxText": [],
     "system": [],
     "table": [],
     "tableSource": [],
@@ -796,7 +826,7 @@ const catalog = createCatalog<Messages>({
       "copyLocalImagesOnly": "Only local images can be copied.",
       "copyUnsupportedImage": "This image format cannot be copied.",
       "customCss": "Custom CSS…",
-      "customCssHint": "Custom styles. Save this file and reopen the window to apply them. For example:",
+      "customCssHint": "Custom styles. Save this file and return to the editor to apply your changes.",
       "dark": "Dark",
       "deleteImage": "Remove Image",
       "discard": "Discard",
@@ -805,6 +835,9 @@ const catalog = createCatalog<Messages>({
       "documentClosed": "This document is closed.",
       "documentTooLarge": "The file exceeds 64 MB.",
       "done": "Done",
+      "editHere": "Edit Source Here",
+      "editLinkAddress": "Edit Link Address",
+      "editSource": "Edit Document Source",
       "emptyMermaid": "Empty Mermaid diagram",
       "emptyToc": "Table of contents: no headings yet",
       "exportHtml": "Export HTML…",
@@ -830,6 +863,7 @@ const catalog = createCatalog<Messages>({
       "images": "Images",
       "imagesRemoved": "{count, plural, one {Moved one image to the Trash} other {Moved # images to the Trash}}",
       "inlineCode": "Inline Code",
+      "insert": "Insert",
       "insertImage": "Image…",
       "invalidLanguage": "Unsupported application language.",
       "invalidName": "A name cannot be empty or contain / or :.",
@@ -840,6 +874,7 @@ const catalog = createCatalog<Messages>({
       "lineNumber": "Line {line}",
       "lineWidth": "Line Width",
       "link": "Link",
+      "livePreview": "Return to Live Preview",
       "mathBlock": "Math Block",
       "nameTaken": "An item named “{name}” already exists.",
       "newFile": "New File",
@@ -900,6 +935,7 @@ const catalog = createCatalog<Messages>({
       "spellcheck": "Spell Check",
       "startWriting": "Start writing…",
       "strike": "Strikethrough",
+      "syntaxText": "text",
       "system": "Follow System",
       "table": "Table",
       "tableSource": "Source",
@@ -949,7 +985,7 @@ const catalog = createCatalog<Messages>({
       "copyLocalImagesOnly": "只能复制本地图片。",
       "copyUnsupportedImage": "这种图片格式无法复制。",
       "customCss": "自定义 CSS…",
-      "customCssHint": "自定义样式。保存此文件后重新打开窗口生效。例如：",
+      "customCssHint": "自定义样式。保存此文件后，切回编辑器即可生效。",
       "dark": "深色",
       "deleteImage": "删除图片",
       "discard": "不保存",
@@ -958,6 +994,9 @@ const catalog = createCatalog<Messages>({
       "documentClosed": "这个文稿已经关闭。",
       "documentTooLarge": "文件超过 64 MB。",
       "done": "完成",
+      "editHere": "编辑此处源码",
+      "editLinkAddress": "编辑链接地址",
+      "editSource": "编辑整篇源码",
       "emptyMermaid": "空的 Mermaid 图",
       "emptyToc": "目录：文档里还没有标题",
       "exportHtml": "导出 HTML…",
@@ -983,6 +1022,7 @@ const catalog = createCatalog<Messages>({
       "images": "图片",
       "imagesRemoved": "已把 {count} 张图片移到废纸篓",
       "inlineCode": "行内代码",
+      "insert": "插入",
       "insertImage": "图片…",
       "invalidLanguage": "不支持这个界面语言。",
       "invalidName": "名称不能为空，也不能包含 / 或 :。",
@@ -993,6 +1033,7 @@ const catalog = createCatalog<Messages>({
       "lineNumber": "第 {line} 行",
       "lineWidth": "行宽",
       "link": "链接",
+      "livePreview": "返回即时预览",
       "mathBlock": "公式块",
       "nameTaken": "已经有一个叫「{name}」的项目。",
       "newFile": "新建文件",
@@ -1053,6 +1094,7 @@ const catalog = createCatalog<Messages>({
       "spellcheck": "拼写检查",
       "startWriting": "开始写作…",
       "strike": "删除线",
+      "syntaxText": "文字",
       "system": "跟随系统",
       "table": "表格",
       "tableSource": "源码",

@@ -1,7 +1,17 @@
 import type { ChangeDesc, Text } from '@codemirror/state';
+import { closedMathLine } from './syntax';
 
-export const parentDirectory = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/';
-export const withinDirectory = (dir: string, path: string) => path === dir || path.startsWith(dir === '/' ? dir : `${dir}/`);
+const drivePath = /^[a-z]:[\\/]/i;
+const separator = (path: string) => drivePath.test(path) ? path[2] : '/';
+export function parentDirectory(path: string) {
+  if (!path) return '';
+  const rootLength = drivePath.test(path) ? 3 : 1;
+  return path.slice(0, Math.max(rootLength, path.lastIndexOf(separator(path))));
+}
+export function withinDirectory(dir: string, path: string) {
+  const sep = separator(dir);
+  return path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
+}
 
 // Compare complete lines first. Offsets count a line break as one character,
 // as the editor does even when the file uses CRLF.
@@ -32,29 +42,43 @@ export function changedText(before: Text, after: Text) {
 }
 
 let baseDir = '';
+export const currentDirectory = () => baseDir;
 
 /** Sets the folder that relative image paths are resolved against. */
-const drivePath = /^[a-z]:[\\/]/i;
-export const setBaseDir = (dir: string) => { baseDir = /^[a-z]:/i.test(dir) ? dir.replaceAll('\\', '/') : dir; };
+export const setBaseDir = (dir: string) => { baseDir = dir; };
+
+/** A relative filename in a Markdown destination. Keep separators but escape literal parentheses and fragments. */
+export const imagePath = (path: string) => path.split('/').map(encodeURIComponent).join('/').replaceAll('(', '%28').replaceAll(')', '%29');
+
+/** A local image path for both the preview and native file commands. */
+export function imageFile(src: string) {
+  return decodeLink(src.replace(/^file:\/\//i, '')).replace(/^\/(?=[a-z]:[\\/])/i, '');
+}
 
 /** Turns an image reference of a document into a URL the page can load. */
-export function resolveSrc(src: string): string {
+export function resolveSrc(src: string, dir = baseDir): string {
   if (/^(https?|data|blob|img):/i.test(src)) return src;
   if (src.startsWith('//')) return 'https:' + src;
-  let path = src.replace(/^file:\/\//i, '');
-  try { path = decodeURIComponent(path); } catch { /* not percent-encoded */ }
+  let path = imageFile(src);
   if (drivePath.test(path)) path = '/' + path.replaceAll('\\', '/');
   if (!path.startsWith('/')) {
-    if (!baseDir) return src;
-    if (/^[a-z]:/i.test(baseDir)) path = path.replaceAll('\\', '/');
-    path = `${baseDir}/${path}`;
+    if (!dir) return src;
+    if (/^[a-z]:/i.test(dir)) {
+      dir = dir.replaceAll('\\', '/');
+      path = path.replaceAll('\\', '/');
+    }
+    path = dir.endsWith('/') ? dir + path : `${dir}/${path}`;
   }
   return 'img://localhost/' + path.replace(/^\//, '').split('/').map(encodeURIComponent).join('/');
 }
 
 export interface Heading { level: number; text: string; line: number }
 
-const plain = (text: string) => text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/[*`~]|\\(?=[^\w\s])/g, '').trim();
+const plain = (text: string) => unescapeAttr(text.replace(/!?\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
+  .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?\/?>/gi, '')
+  .replace(/(?<![\p{L}\p{N}_])(_{1,2})(\S(?:.*?\S)?)\1(?![\p{L}\p{N}_])/gu, '$2')
+  .replace(/[*`~]|\\(?=[^\w\s])/g, '').trim());
+const mathOpen = /^ {0,3}\$\$/;
 const fenceMark = /^ {0,3}(`{3,}|~{3,})/;
 const atxHeading = /^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$/;
 const setextUnderline = /^ {0,3}(=+|-+)[ \t]*$/;
@@ -62,22 +86,29 @@ const setextUnderline = /^ {0,3}(=+|-+)[ \t]*$/;
 /** Lists the headings of a document, skipping fenced code. */
 export function headings(lines: Iterable<string>): Heading[] {
   const out: Heading[] = [];
-  let fence = '', line = 0, text = '';
+  let fence = '', math = false, line = 0, text = '';
   for (const next of lines) {
     const prev = text;
     text = next;
     line++;
+    if (math || (!fence && mathOpen.test(text))) {
+      math = math ? !text.trimEnd().endsWith('$$') : !closedMathLine(text.trimStart());
+      text = '';
+      continue;
+    }
     const f = fenceMark.exec(text);
     if (f) {
       if (!fence) fence = f[1];
       else if (f[1][0] === fence[0] && f[1].length >= fence.length && !text.slice(f[0].length).trim()) fence = '';
+      text = '';
       continue;
     }
     if (fence) continue;
     const h = atxHeading.exec(text);
-    if (h && h[2]) out.push({ level: h[1].length, line, text: plain(h[2]) });
+    if (h && h[2] && !/^#+$/.test(h[2])) out.push({ level: h[1].length, line, text: plain(h[2]) });
     // Setext: a line of = or - under a line of text, which a list, a quote or a table is not.
-    else if (setextUnderline.test(text) && prev.trim() && !/^\s*([-*+>|#]|\d+[.)]\s)/.test(prev) && out.at(-1)?.line !== line - 1)
+    else if (setextUnderline.test(text) && prev.trim() && !/^(?: {4}|\t| {0,3}(?:[>|]|(?:[-*+]|#{1,6}|\d+[.)])(?:\s|$)))/.test(prev) &&
+        !setextUnderline.test(prev) && out.at(-1)?.line !== line - 1)
       out.push({ level: text.includes('=') ? 1 : 2, line: line - 1, text: plain(prev) });
   }
   return out;
@@ -98,7 +129,8 @@ export function reuseDocumentHeadings(before: Text, after: Text, changes: Change
   if (!cached || before.lines !== after.lines) return;
 
   function affectsHeadings(doc: Text, line: { number: number; text: string }) {
-    return fenceMark.test(line.text) || atxHeading.test(line.text) || setextUnderline.test(line.text) ||
+    return fenceMark.test(line.text) || mathOpen.test(line.text) || line.text.trimEnd().endsWith('$$') ||
+      atxHeading.test(line.text) || setextUnderline.test(line.text) ||
       (line.number < doc.lines && setextUnderline.test(doc.line(line.number + 1).text));
   }
 
@@ -121,7 +153,7 @@ export function sameHeadings(before: readonly Heading[] | undefined, after: read
 }
 
 /** Counts CJK characters and words of other scripts. */
-const words = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|[\p{L}\p{N}_]+/gu;
+const words = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]|(?:(?![\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af])[\p{L}\p{N}_])+/gu;
 export function countWords(text: string) {
   let count = 0;
   while (words.test(text)) count++;
@@ -200,15 +232,47 @@ export function countSelectionWords(doc: Text, from: number, to: number, previou
 export const slug = (text: string) =>
   text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
 
-const imageAttr = (name: string) => new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i');
-const imageSrc = imageAttr('src'), imageAlt = imageAttr('alt'), imageWidth = imageAttr('width');
+/** Assign the same unique heading anchors in live navigation and export. */
+export function headingIDs(existing: Iterable<string> = []) {
+  const used = new Set(existing), nextSuffix = new Map<string, number>();
+  return (text: string) => {
+    const base = 'user-content-' + (slug(text) || 'heading');
+    let id = base, n = nextSuffix.get(base) ?? 1;
+    while (used.has(id)) id = `${base}-${n++}`;
+    nextSuffix.set(base, n);
+    used.add(id);
+    return id;
+  };
+}
+
+/** Percent signs in filenames need not start a valid URI escape. */
+export const decodeLink = (s: string) => s.replace(/(?:%[a-f\d]{2})+/gi, (part) => {
+  try { return decodeURIComponent(part); } catch { return part; }
+});
+
+export const imageTags = /<img(?=\s|\/?>)(?:[^>"']|"[^"]*"|'[^']*')*>/gi;
+const imageAttrs = /\s+([^\s"'=<>]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/g;
+const entities: Record<string, string> = { amp: '&', quot: '"', lt: '<', gt: '>', apos: "'", '#39': "'" };
+const unescapeAttr = (text: string) => text.replace(/&(amp|quot|lt|gt|apos|#39);/g, (_, key) => entities[key]);
+export const markdownValue = (text: string) => unescapeAttr(text.replace(/\\([!-/:-@[-`{-~])/g, '$1'));
+
 /** Reads the attributes of an `<img>` tag that the editor shows and rewrites. */
 export function imgAttrs(tag: string): { src: string; alt: string; width: string } {
-  const attr = (expression: RegExp) => {
-    const match = expression.exec(tag);
-    return match ? match[1] ?? match[2] ?? match[3] ?? '' : '';
-  };
-  return { src: attr(imageSrc), alt: attr(imageAlt), width: attr(imageWidth) };
+  const attrs = { src: '', alt: '', width: '' };
+  for (const m of tag.matchAll(imageAttrs)) {
+    const key = m[1].toLowerCase();
+    if (key === 'src' || key === 'alt' || key === 'width') attrs[key] = unescapeAttr(m[2] ?? m[3] ?? m[4]);
+  }
+  return attrs;
+}
+
+/** Change only the width. Preserve title, alt, src and user-supplied attributes. */
+export function resizeTag(tag: string, zoom: string) {
+  const width = zoom === '100' ? '' : ' width="' + zoom + '%"';
+  for (const m of tag.matchAll(imageAttrs)) {
+    if (m[1].toLowerCase() === 'width') return tag.slice(0, m.index) + width + tag.slice(m.index! + m[0].length);
+  }
+  return tag.replace(/(\s*\/?>)$/, width + '$1');
 }
 
 /** Scores a subsequence match between a lowercase query and a lowercase filename. */

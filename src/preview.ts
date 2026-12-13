@@ -5,25 +5,26 @@ import type { SyntaxNode } from '@lezer/common';
 import { epoch, isRefresh } from './blocks';
 import { renderMath } from './render';
 import { texOf } from './syntax';
-import { imgAttrs, resolveSrc } from './util';
+import { imgAttrs, markdownValue, resolveSrc } from './util';
 
 const sizes = new Map<string, [number, number]>();
 
 class ImageWidget extends WidgetType {
-  constructor(readonly src: string, readonly alt: string, readonly epoch: number, readonly width = '') { super(); }
-  eq(o: ImageWidget) { return o.src === this.src && o.alt === this.alt && o.epoch === this.epoch && o.width === this.width; }
+  constructor(readonly src: string, readonly alt: string, readonly epoch: number, readonly offset: number, readonly width = '') { super(); }
+  eq(o: ImageWidget) { return o.src === this.src && o.alt === this.alt && o.epoch === this.epoch && o.width === this.width && o.offset === this.offset; }
   toDOM(view: EditorView) {
-    const img = document.createElement('img'), size = sizes.get(this.src);
+    const img = document.createElement('img'), url = resolveSrc(this.src), size = sizes.get(url);
     img.className = 'cm-img';
     img.alt = img.title = this.alt;
     if (this.width) img.style.width = /^\d+$/.test(this.width) ? `${this.width}px` : this.width;
     else if (size) [img.width, img.height] = size;
-    img.onload = () => { sizes.set(this.src, [img.naturalWidth, img.naturalHeight]); view.requestMeasure(); };
+    img.onload = () => { sizes.set(url, [img.naturalWidth, img.naturalHeight]); view.requestMeasure(); };
     img.onerror = () => { img.classList.add('cm-img-broken'); view.requestMeasure(); };
-    img.onmousedown = (e) => { if (e.button) return; e.preventDefault(); view.dispatch({ selection: { anchor: view.posAtDOM(img) } }); view.focus(); };
+    const start = () => view.posAtDOM(img) - this.offset;
+    img.onmousedown = (e) => { if (e.button) return; e.preventDefault(); view.dispatch({ selection: { anchor: start() } }); view.focus(); };
     // The menu of an image is the window's to show: it knows the document and can reach Go.
-    img.oncontextmenu = (e) => { e.preventDefault(); img.dispatchEvent(new CustomEvent('image-menu', { bubbles: true, detail: view.posAtDOM(img) })); };
-    img.src = resolveSrc(this.src);
+    img.oncontextmenu = (e) => { e.preventDefault(); img.dispatchEvent(new CustomEvent('image-menu', { bubbles: true, detail: start() })); };
+    img.src = url;
     return img;
   }
 }
@@ -111,6 +112,9 @@ function build(view: EditorView) {
     return true;
   };
   const lineTouched = (pos: number) => { const l = doc.lineAt(pos); return touches(l.from, l.to); };
+  // A viewport plugin may decorate several lines, but cannot replace a
+  // line break. Keep multiline source visible as when it is being edited.
+  const showSource = (from: number, to: number) => doc.lineAt(from).to < to || touches(from, to);
   const add = (from: number, to: number, d: Decoration) => { if (from < to) out.push(d.range(from, to)); };
   const hideUnlessIn = (n: { from: number; to: number }, parent: SyntaxNode | null) => { if (parent && !touches(parent.from, parent.to)) add(n.from, n.to, hide); };
   const setHang = (lineFrom: number, from: number, to: number) => { if (to > (hang.get(lineFrom)?.[1] ?? from)) hang.set(lineFrom, [from, to]); };
@@ -140,7 +144,7 @@ function build(view: EditorView) {
         case 'CodeMark':
           return n.node.parent!.name === 'InlineCode' ? hideUnlessIn(n, n.node.parent) : undefined;
         case 'InlineMath':
-          return touches(from, to) ? add(from, to, source) : add(from, to, Decoration.replace({ widget: new MathWidget(texOf(doc.sliceString(from, to))) }));
+          return showSource(from, to) ? add(from, to, source) : add(from, to, Decoration.replace({ widget: new MathWidget(texOf(doc.sliceString(from, to))) }));
         case 'BlockMath':
           if (n.node.parent!.name !== 'Document' || touches(from, to)) eachLine(from, to, (l) => out.push(line('cm-src').range(l.from)));
           return false;
@@ -156,7 +160,7 @@ function build(view: EditorView) {
           const m = n.node.getChildren('LinkMark');
           if (m.length < 2) return;
           add(m[0].to, m[1].from, link);
-          if (n.node.getChild('URL') && !touches(from, to)) { add(m[0].from, m[0].to, hide); add(m[1].from, to, hide); }
+          if (n.node.getChild('URL') && doc.lineAt(m[1].from).to >= to && !touches(from, to)) { add(m[0].from, m[0].to, hide); add(m[1].from, to, hide); }
           return;
         }
         case 'URL':
@@ -164,16 +168,18 @@ function build(view: EditorView) {
         case 'Image': {
           const url = n.node.getChild('URL'), m = n.node.getChildren('LinkMark');
           if (!url || m.length < 2) return false;
-          const widget = new ImageWidget(doc.sliceString(url.from, url.to).replace(/^<|>$/g, ''), doc.sliceString(m[0].to, m[1].from), epoch);
-          out.push(touches(from, to) ? Decoration.widget({ widget, side: 1 }).range(to) : Decoration.replace({ widget }).range(from, to));
+          const editing = showSource(from, to);
+          const widget = new ImageWidget(markdownValue(doc.sliceString(url.from, url.to).replace(/^<|>$/g, '')), markdownValue(doc.sliceString(m[0].to, m[1].from)), epoch, editing ? to - from : 0);
+          out.push(editing ? Decoration.widget({ widget, side: 1 }).range(to) : Decoration.replace({ widget }).range(from, to));
           return false;
         }
         case 'HTMLTag': {
           // An image written as HTML, as one resized is.
           const tag = doc.sliceString(from, to);
           if (!/^<img\b/i.test(tag)) return;
-          const { src, alt, width } = imgAttrs(tag), widget = new ImageWidget(src, alt, epoch, width);
-          out.push(touches(from, to) ? Decoration.widget({ widget, side: 1 }).range(to) : Decoration.replace({ widget }).range(from, to));
+          const editing = showSource(from, to);
+          const { src, alt, width } = imgAttrs(tag), widget = new ImageWidget(src, alt, epoch, editing ? to - from : 0, width);
+          out.push(editing ? Decoration.widget({ widget, side: 1 }).range(to) : Decoration.replace({ widget }).range(from, to));
           return;
         }
         case 'Blockquote':

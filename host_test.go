@@ -160,15 +160,15 @@ func TestUnreferenced(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "assets", "from below.png"), nil, 0o644)
 	os.MkdirAll(filepath.Join(dir, "chapter"), 0o755)
 	os.WriteFile(filepath.Join(dir, "chapter", "c.md"), []byte("![](../assets/from%20below.png)"), 0o644)
-	got := unreferenced(dir, "assets", []string{"![](assets/in%20open%20doc.png)"}, "")
-	if len(got) != 1 || got[0] != filepath.Join(dir, "assets", "orphan.png") {
+	got, err := unreferenced(dir, "assets", []string{"![](assets/in%20open%20doc.png)"}, "")
+	if err != nil || len(got) != 1 || got[0] != filepath.Join(dir, "assets", "orphan.png") {
 		t.Fatalf("got %v", got)
 	}
 	asset := func(name string) string { return filepath.Join(dir, "assets", name) }
-	if got := unreferenced(dir, "assets", nil, asset("from below.png")); len(got) != 0 {
+	if got, err := unreferenced(dir, "assets", nil, asset("from below.png")); err != nil || len(got) != 0 {
 		t.Fatalf("targeted cleanup missed the encoded reference: %v", got)
 	}
-	if got := unreferenced(dir, "assets", nil, asset("orphan.png")); len(got) != 1 || got[0] != asset("orphan.png") {
+	if got, err := unreferenced(dir, "assets", nil, asset("orphan.png")); err != nil || len(got) != 1 || got[0] != asset("orphan.png") {
 		t.Fatalf("targeted cleanup found %v", got)
 	}
 }
@@ -194,18 +194,18 @@ func TestSearchAndRename(t *testing.T) {
 		t.Fatal("an empty query found something")
 	}
 
-	next, err := renamePath(filepath.Join(dir, "a.md"), "renamed")
+	next, err := newHost(dir).RenamePath(filepath.Join(dir, "a.md"), "renamed")
 	if err != nil || next != filepath.Join(dir, "renamed.md") {
 		t.Fatalf("rename: %q %v", next, err)
 	}
 	os.WriteFile(filepath.Join(dir, "taken.md"), nil, 0o644)
-	if _, err := renamePath(next, "taken"); err == nil {
+	if _, err := newHost(dir).RenamePath(next, "taken"); err == nil {
 		t.Fatal("renamed onto an existing file")
 	}
-	if _, err := renamePath(next, "a/b"); err == nil {
+	if _, err := newHost(dir).RenamePath(next, "a/b"); err == nil {
 		t.Fatal("renamed into another folder")
 	}
-	if got := unused(dir, "renamed", ".md"); got != filepath.Join(dir, "renamed 2.md") {
+	if got := newStore(dir).unused(dir, "renamed", ".md"); got != filepath.Join(dir, "renamed 2.md") {
 		t.Fatalf("unused: %q", got)
 	}
 }
@@ -277,5 +277,241 @@ func TestSettings(t *testing.T) {
 	}
 	if got := loadSettings(filepath.Join(t.TempDir(), "none.json")); got != defaultSettings {
 		t.Fatalf("defaults %+v", got)
+	}
+}
+
+func TestCleanupReadsPastSearchLimit(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "assets", "used.png"), "image")
+	write(t, filepath.Join(dir, "a.md"), "first document")
+	write(t, filepath.Join(dir, "z.md"), "![](assets/used.png)")
+	if got, err := unreferenced(dir, "assets", make([]string, maxFiles-1), ""); err != nil || len(got) != 0 {
+		t.Fatalf("referenced file marked unused at search limit: %v", got)
+	}
+}
+
+func TestCleanupRecognizesEncodedImageNames(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"a+b.png", "x(1).png", "图 1.png"} {
+		write(t, filepath.Join(dir, "assets", name), "image")
+	}
+	write(t, filepath.Join(dir, "notes.md"), "50% done\n![](assets/a+b.png)\n![](assets/x(1).png)\n![](assets/%e5%9b%be%201.png)")
+	if got, err := unreferenced(dir, "assets", nil, ""); err != nil || len(got) != 0 {
+		t.Fatalf("raw or encoded image name missed: %v", got)
+	}
+	write(t, filepath.Join(dir, "notes.md"), "![](assets/a%2Bb.png)\n![](assets/x%281%29.png)\n![](assets/图%201.png)")
+	if got, err := unreferenced(dir, "assets", nil, ""); err != nil || len(got) != 0 {
+		t.Fatalf("encoded image name missed: %v", got)
+	}
+}
+
+func TestCleanupStopsWhenDocumentCannotBeRead(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "assets", "used.png"), "image")
+	if err := os.Symlink("missing", filepath.Join(dir, "notes.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := unreferenced(dir, "assets", nil, ""); err == nil || len(got) != 0 {
+		t.Fatalf("incomplete scan offered files for deletion: %v", got)
+	}
+}
+
+func TestImageImportChecksEvenLocalFiles(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := importImage(dir, "assets", filepath.Join(dir, "missing.png")); !os.IsNotExist(err) {
+		t.Fatalf("missing image accepted: %v", err)
+	}
+}
+
+func TestRenameRejectsWindowsPathSeparator(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "a.md")
+	write(t, path, "text")
+	if _, err := newHost(dir).RenamePath(path, `sub\name.md`); err == nil {
+		t.Fatal("accepted a Windows path as a file name")
+	}
+}
+
+func TestRenameOntoMissingOpenDocument(t *testing.T) {
+	dir := t.TempDir()
+	h := newHost(dir)
+	src, dest := filepath.Join(dir, "source.md"), filepath.Join(dir, "target.md")
+	write(t, src, "source")
+	write(t, dest, "target")
+	other, err := h.store.Open(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.store.Set(other.ID, "unsaved target", other.Revision)
+	if err := os.Rename(dest, dest+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.RenamePath(src, "target"); err == nil {
+		t.Fatal("renamed onto a path held by a missing open document")
+	}
+	if read(t, src) != "source" {
+		t.Fatal("source changed on failed rename")
+	}
+}
+
+func TestTrashSettlesOnlyAffectedDocumentsBeforeMoving(t *testing.T) {
+	dir := t.TempDir()
+	h := newHost(dir)
+	folder := filepath.Join(dir, "notes")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	inside, outside := filepath.Join(folder, "one.md"), filepath.Join(dir, "two.md")
+	for _, path := range []string{inside, outside} {
+		write(t, path, "before")
+		d, err := h.store.Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := h.store.Set(d.ID, "latest", d.Revision); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if moved, err := h.trash(folder, func(path string) error {
+		if path != folder || read(t, inside) != "latest" || read(t, outside) != "before" {
+			t.Error("move attempted without saving only the affected document")
+		}
+		return os.ErrPermission
+	}); moved || err != os.ErrPermission || len(h.store.Under(folder)) != 1 {
+		t.Fatal("failed move must keep the document open and report the error")
+	}
+}
+
+func TestTrashLinkLeavesTargetAlone(t *testing.T) {
+	dir := t.TempDir()
+	h := newHost(dir)
+	target, link := filepath.Join(dir, "target.md"), filepath.Join(dir, "link.md")
+	write(t, target, "before")
+	if err := os.Symlink(target, link); err != nil {
+		t.Skip(err)
+	}
+	d, err := h.store.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.store.Set(d.ID, "latest", d.Revision); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := h.trash(link, func(string) error { return nil }); !moved || err != nil || read(t, target) != "before" {
+		t.Fatal("trashing a link must leave the target untouched")
+	}
+}
+
+func TestSearchExactLimitAndLinkedRoot(t *testing.T) {
+	dir := t.TempDir()
+	h := newHost(dir)
+	write(t, filepath.Join(dir, "limit.md"), strings.Repeat("a", maxSearch-5)+"match")
+	if got := h.SearchFiles(dir, "match"); len(got) != 1 {
+		t.Error("last unterminated line exactly at the search limit was skipped")
+	}
+	write(t, filepath.Join(dir, "small.md"), "found")
+	link := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if files := h.ListFiles(link); len(files) != 2 {
+		t.Errorf("linked quick open returned %v", files)
+	}
+	if hits := h.SearchFiles(link, "found"); len(hits) != 1 || hits[0].Name != "small.md" {
+		t.Errorf("linked root search: %v", hits)
+	}
+}
+
+func TestCleanupPreservesIndirectImageReferences(t *testing.T) {
+	dir := t.TempDir()
+	assets := filepath.Join(dir, "assets")
+	if err := os.Mkdir(assets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"IMG.png", "a(1).png", "b&c.png", "A B.png", "unused.png"} {
+		write(t, filepath.Join(assets, file), "data")
+	}
+	write(t, filepath.Join(dir, "ref.md"), "![](assets/img.png)\n![](assets/a\\(1\\).png)\n<img src=\"assets/b&amp;c.png\">\n![](assets/a%20b.png)")
+	if files, err := unreferenced(dir, "assets", nil, ""); err != nil || len(files) != 1 || filepath.Base(files[0]) != "unused.png" {
+		t.Fatalf("cleanup would remove referenced images: %v, %v", files, err)
+	}
+}
+
+func TestStoreImageDoesNotTrustFilenameAlone(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("original")
+	name, err := storeImage(dir, "assets", "test.png", data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, name), "modified")
+	again, err := storeImage(dir, "assets", "test.png", data)
+	if err != nil || read(t, filepath.Join(dir, again)) != "original" || read(t, filepath.Join(dir, name)) != "modified" {
+		t.Fatalf("re-inserting a changed image lost one version: %q, %q, %v", name, again, err)
+	}
+}
+
+func TestLongImageName(t *testing.T) {
+	dir := t.TempDir()
+	path, err := storeImage(dir, "assets", strings.Repeat("a", 249)+".png", []byte("original"))
+	if err != nil || read(t, filepath.Join(dir, path)) != "original" {
+		t.Fatalf("cannot import a legal filename after adding the hash: %v", err)
+	}
+}
+
+func TestCreateFileSkipsAMissingOpenDocument(t *testing.T) {
+	dir := t.TempDir()
+	h := newHost(dir)
+	name, err := h.CreateFile(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, err := h.store.Open(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.store.Set(d.ID, "unsaved", d.Revision)
+	if err = os.Rename(name, name+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	next, err := h.CreateFile(dir)
+	if err != nil || name == next {
+		t.Fatalf("new file would open the old unsaved tab: %q, %v", next, err)
+	}
+}
+
+func TestCleanupIncludesHiddenNotesWithoutListingThem(t *testing.T) {
+	dir := t.TempDir()
+	assets := filepath.Join(dir, "assets")
+	if err := os.Mkdir(assets, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(assets, "used.png"), "image")
+	write(t, filepath.Join(dir, ".draft.md"), "![](assets/used.png)")
+	if files, err := unreferenced(dir, "assets", nil, ""); err != nil || len(files) != 0 {
+		t.Fatalf("hidden note lost an image: %v, %v", files, err)
+	}
+	if len(new(Host).ListFiles(dir)) != 0 {
+		t.Fatal("a hidden note should stay out of Quick Open")
+	}
+}
+
+func TestSearchUsesEditorLineBreaks(t *testing.T) {
+	dir := t.TempDir()
+	for _, text := range []string{"first\rhit one\rhit two\rend", "first\rhit one\r\nhit two\nend", strings.Repeat("x", (64<<10)-1) + "\r\nhit one\rhit two"} {
+		write(t, filepath.Join(dir, "letter.md"), text)
+		hits := searchFiles(dir, "hit")
+		if len(hits) != 2 || hits[0].Line != 2 || hits[0].Text != "hit one" || hits[1].Line != 3 || hits[1].Text != "hit two" {
+			t.Errorf("wrong line mapping for CR/CRLF: %+v", hits)
+		}
 	}
 }

@@ -36,10 +36,13 @@ export function createPalette(open: (path: string) => void) {
     if (!shown.length) list.append(Object.assign(document.createElement('p'), { textContent: files.length ? t.noMatchingFiles() : t.noMarkdownFiles() }));
     list.querySelector('.on')?.scrollIntoView({ block: 'nearest' });
   }
+  let returnFocus: HTMLElement | null = null;
   const close = () => { box.hidden = true; };
   function choose(i: number) {
+    if (!shown[i]) return;
     close();
-    if (shown[i]) open(shown[i].path);
+    returnFocus?.focus({ preventScroll: true });
+    open(shown[i].path);
   }
   function moveSelection(by: number) {
     if (!shown.length) return;
@@ -53,7 +56,8 @@ export function createPalette(open: (path: string) => void) {
   input.oninput = () => { at = 0; render(); };
   input.onblur = close;
   input.onkeydown = (e) => {
-    if (e.key === 'Escape') close();
+    if (e.isComposing) return;
+    if (e.key === 'Escape') { close(); returnFocus?.focus({ preventScroll: true }); }
     else if (e.key === 'Enter') choose(at);
     else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') moveSelection(e.key === 'ArrowDown' ? 1 : -1);
     else return;
@@ -64,6 +68,7 @@ export function createPalette(open: (path: string) => void) {
     refresh() { if (!box.hidden) render(); },
     /** Shows the list for a folder. */
     open(entries: Entry[]) {
+      if (box.hidden) returnFocus = document.activeElement as HTMLElement | null;
       files = entries.map((file) => ({ file, key: file.name.toLowerCase() }));
       input.value = '';
       at = 0;

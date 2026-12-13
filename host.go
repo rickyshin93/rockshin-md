@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"html"
 	"image"
 	_ "image/gif"
 	_ "image/jpeg"
@@ -15,6 +17,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -50,6 +53,9 @@ func serveImage(w http.ResponseWriter, r *http.Request) {
 // and its content's hash, so the same image is stored once, and returns
 // the path a document in dir refers to it by.
 func storeImage(dir, sub, name string, data []byte) (string, error) {
+	if len(data) > maxImage {
+		return "", errors.New(locales.ImageTooLarge())
+	}
 	ext := strings.ToLower(filepath.Ext(name))
 	if !imageExts[ext] {
 		return "", errors.New(locales.ImageFormatUnsupported(name))
@@ -63,18 +69,53 @@ func storeImage(dir, sub, name string, data []byte) (string, error) {
 	if base = strings.Trim(base, "-"); base == "" {
 		base = "image"
 	}
+	// Leave room for the hash, a possible duplicate number and the extension.
+	for i := range base {
+		if i >= 225 {
+			base = base[:i]
+			break
+		}
+	}
 	sum := sha256.Sum256(data)
-	file := base + "-" + hex.EncodeToString(sum[:4]) + ext
+	stem := base + "-" + hex.EncodeToString(sum[:4])
 	if err := os.MkdirAll(filepath.Join(dir, sub), 0o755); err != nil {
 		return "", err
 	}
-	path := filepath.Join(dir, sub, file)
-	if _, err := os.Stat(path); err != nil {
-		if err := os.WriteFile(path, data, 0o644); err != nil {
-			return "", err
+	for n := 1; ; n++ {
+		file := stem + ext
+		if n > 1 {
+			file = fmt.Sprintf("%s-%d%s", stem, n, ext)
 		}
+		rel := filepath.Join(sub, file)
+		path := filepath.Join(dir, rel)
+		f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if errors.Is(err, os.ErrExist) {
+			// A previously pasted image may have been edited in place.
+			info, err := os.Lstat(path)
+			if err != nil {
+				return "", err
+			}
+			if !info.Mode().IsRegular() || info.Size() != int64(len(data)) {
+				continue
+			}
+			existing, err := os.ReadFile(path)
+			if err != nil {
+				return "", err
+			}
+			if !bytes.Equal(existing, data) {
+				continue
+			}
+		} else if err != nil {
+			return "", err
+		} else {
+			_, err = f.Write(data)
+			if err := errors.Join(err, f.Close()); err != nil {
+				os.Remove(path)
+				return "", err
+			}
+		}
+		return filepath.ToSlash(rel), nil
 	}
-	return filepath.ToSlash(filepath.Join(sub, file)), nil
 }
 
 // dir is the folder of a document, which its images are stored under.
@@ -110,15 +151,18 @@ func importImage(dir, sub, path string) (string, error) {
 	if !isImage(path) {
 		return "", errors.New(locales.ImageFormatUnsupported(filepath.Base(path)))
 	}
-	if rel, err := filepath.Rel(dir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return filepath.ToSlash(rel), nil
-	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return "", err
 	}
 	if info.Size() > maxImage {
 		return "", errors.New(locales.ImageTooLarge())
+	}
+	if !info.Mode().IsRegular() {
+		return "", &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
+	}
+	if rel, err := filepath.Rel(dir, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return filepath.ToSlash(rel), nil
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -178,48 +222,74 @@ func (h *Host) RevealImage(id int, src string) {
 	}
 }
 
-// unreferenced returns the images in dir/sub that no document in dir or
-// below mentions by name: neither a file there, nor the text of an open one.
-func unreferenced(dir, sub string, open []string, only string) []string {
-	items, _ := os.ReadDir(filepath.Join(dir, sub))
-	type candidate struct{ path, name, escaped string }
-	var unused []candidate
+var encodedBytes = regexp.MustCompile(`(?:%[0-9a-fA-F]{2})+`)
+var escapedPunctuation = regexp.MustCompile(`\\([[:punct:]])`)
+
+// unreferenced checks every document, even beyond the quick-open result limit.
+// An incomplete scan cannot prove that any remaining image is unused.
+func unreferenced(dir, sub string, open []string, only string) ([]string, error) {
+	items, err := os.ReadDir(filepath.Join(dir, sub))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var unused []string
 	for _, item := range items {
 		name := item.Name()
-		if item.IsDir() || !isImage(name) {
-			continue
-		}
-		path := filepath.Join(dir, sub, name)
-		if only == "" || path == only {
-			unused = append(unused, candidate{path, name, strings.ReplaceAll(url.PathEscape(name), "+", "%20")})
+		if !item.IsDir() && isImage(name) && (only == "" || filepath.Join(dir, sub, name) == only) {
+			unused = append(unused, name)
 		}
 	}
 	if len(unused) == 0 {
-		return nil
+		return nil, nil
 	}
-	consider := func(text []byte) {
-		unused = slices.DeleteFunc(unused, func(c candidate) bool {
-			return bytes.Contains(text, []byte(c.name)) || c.escaped != c.name && bytes.Contains(text, []byte(c.escaped))
+	consider := func(text string) {
+		// Prefer keeping an ambiguous reference on case-insensitive volumes.
+		decoded := html.UnescapeString(text)
+		if strings.Contains(decoded, "\\") {
+			decoded = escapedPunctuation.ReplaceAllString(decoded, "$1")
+		}
+		if strings.Contains(decoded, "%") {
+			// Decode only valid runs so unrelated prose like "50%" does not
+			// prevent decoding a URL elsewhere in the document.
+			decoded = encodedBytes.ReplaceAllStringFunc(decoded, func(run string) string {
+				value, _ := url.PathUnescape(run)
+				return value
+			})
+		}
+		if decoded == text {
+			decoded = ""
+		}
+		text, decoded = strings.ToLower(text), strings.ToLower(decoded)
+		unused = slices.DeleteFunc(unused, func(name string) bool {
+			name = strings.ToLower(name)
+			return strings.Contains(text, name) || strings.Contains(decoded, name)
 		})
 	}
 	for _, text := range open {
-		consider([]byte(text))
+		consider(text)
 	}
 	if len(unused) != 0 {
-		files := len(open)
-		walkDocs(dir, func(path string) bool {
-			if b, err := os.ReadFile(path); err == nil {
-				consider(b)
-				files++
+		var readErr error
+		err := walkDocs(dir, true, func(path string) bool {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				readErr = err
+				return false
 			}
-			return len(unused) != 0 && files < maxFiles
+			consider(string(b))
+			return len(unused) != 0
 		})
+		if err != nil || readErr != nil {
+			return nil, errors.Join(err, readErr)
+		}
 	}
-	var out []string
-	for _, image := range unused {
-		out = append(out, image.path)
+	for i, name := range unused {
+		unused[i] = filepath.Join(dir, sub, name)
 	}
-	return out
+	return unused, nil
 }
 
 // CleanImages moves to the Trash the images of a document's images
@@ -233,24 +303,29 @@ func (h *Host) CleanImages(ctx context.Context, id int, only string) (int, error
 	}
 	var open []string
 	for _, other := range h.store.Under(dir) {
-		if text, err := h.store.Text(other); err == nil {
-			open = append(open, text)
+		text, err := h.store.Text(other)
+		if err != nil {
+			return 0, err
 		}
+		open = append(open, text)
 	}
 	sub := h.GetSettings().ImageDir
 	if only != "" {
 		only = filepath.Join(dir, filepath.FromSlash(only))
 	}
-	files := unreferenced(dir, sub, open, only)
+	files, err := unreferenced(dir, sub, open, only)
+	if err != nil {
+		return 0, err
+	}
 	if only == "" && len(files) > 0 {
-		res, _ := mygo.Dialog.Message(mygo.MessageOptions{
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: mygo.CallerWindow(ctx), Type: mygo.MessageWarning,
 			Message: locales.UnusedImages(len(files), sub),
 			Detail:  locales.UnusedImagesDetail(),
 			Buttons: []string{locales.Trash(), locales.Cancel()}, CancelButton: 1, DestructiveButtons: []int{0},
 		})
-		if res.Button != 0 {
-			return 0, nil
+		if err != nil || res.Button != 0 {
+			return 0, err
 		}
 	}
 	for _, f := range files {

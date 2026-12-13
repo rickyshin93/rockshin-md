@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.7
+
+- Right-click the document to apply formatting, insert Markdown examples, edit links, or open the document source. Right-click an image, table, or diagram to edit its source in place.
+- Preserve mixed line endings through editing, undo, replacement, saving, and external reloads.
+- Protect drafts and named files more reliably during automatic saving, rename, external modification, image import, closing, and application exit.
+- Export PDF and HTML with the correct document images. HTML math now includes the styles and fonts needed offline.
+
 ## 0.0.6
 
 - Load the active document first when restoring a session, and read background tabs when they are opened.

@@ -18,7 +18,8 @@ export function createPrefs(report: (err: unknown) => void) {
   let width = 860; // the line width to go back to from filling the window
 
   function fill() {
-    for (const name of ['theme', 'appearance', 'imageDir'] as const) field(name).value = settings[name];
+    for (const name of ['theme', 'appearance'] as const) field(name).value = settings[name];
+    if (document.activeElement !== field('imageDir')) field('imageDir').value = settings.imageDir;
     for (const name of ['autosave', 'spellcheck', 'focus', 'typewriter'] as const) field(name).checked = settings[name];
     if (settings.lineWidth) width = settings.lineWidth;
     field('fontSize').value = String(settings.fontSize);
@@ -31,19 +32,43 @@ export function createPrefs(report: (err: unknown) => void) {
     (field('lineWidth').nextElementSibling as HTMLOutputElement).value = settings.lineWidth ? `${settings.lineWidth} px` : t.filledWidth();
   }
 
-  form.addEventListener('input', (event) => {
-    if (event.target === language) {
+  // While a native write is in flight, keep the latest form values instead
+  // of letting its earlier broadcast reset the controls under the pointer.
+  let pending: Settings | undefined, saving: Settings | undefined;
+  async function save() {
+    if (saving) return;
+    try {
+      while (pending) {
+        saving = pending;
+        pending = undefined;
+        await Host.setSettings(saving).catch(report);
+      }
+    } finally {
+      saving = undefined;
+      if (dialog.open) fill();
+    }
+  }
+
+  function update(event: Event) {
+    const input = event.target as HTMLInputElement;
+    if (input.name === 'language') {
       void Host.setLanguage(language.value).catch(report);
       return;
     }
-    const next: Settings = {
-      theme: field('theme').value, appearance: field('appearance').value, imageDir: field('imageDir').value,
-      fontSize: Number(field('fontSize').value), lineWidth: field('fullWidth').checked ? 0 : Number(field('lineWidth').value),
-      autosave: field('autosave').checked, spellcheck: field('spellcheck').checked,
-      focus: field('focus').checked, typewriter: field('typewriter').checked,
-    };
-    Host.setSettings(next).catch(report);
-  });
+    const next = { ...(pending ?? saving ?? settings) };
+    switch (input.name) {
+      case 'fullWidth': next.lineWidth = input.checked ? 0 : Number(field('lineWidth').value); break;
+      case 'fontSize': case 'lineWidth': next[input.name] = Number(input.value); break;
+      case 'theme': case 'appearance': case 'imageDir': next[input.name] = input.value; break;
+      case 'autosave': case 'spellcheck': case 'focus': case 'typewriter': next[input.name] = input.checked; break;
+      default: return;
+    }
+    pending = next;
+    void save();
+  }
+
+  form.addEventListener('input', (event) => { if (event.target !== field('imageDir')) update(event); });
+  field('imageDir').onchange = update;
   document.getElementById('prefs-css')!.onclick = () => void Host.editCustomCSS().catch(report);
 
   return {
@@ -53,7 +78,7 @@ export function createPrefs(report: (err: unknown) => void) {
       void Host.language().then((choice) => { language.value = choice; }, report);
     },
     /** The settings changed, here or in another window. */
-    refresh() { if (dialog.open) fill(); },
+    refresh() { if (dialog.open && !saving) fill(); },
     refreshLocale() {
       translateLabels(dialog);
       if (dialog.open) fill();

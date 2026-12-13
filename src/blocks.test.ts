@@ -69,3 +69,13 @@ for (const first of [1, 2, 3, 4, 5, 6, 7, 8]) test(`incremental block decoration
     expect(dump(state.field(blocks))).toEqual(dump(build(state)));
   }
 });
+
+test('a standalone table of contents can have trailing spaces but no following paragraph line', () => {
+  const render = (text: string) => {
+    const state = EditorState.create({doc: 'intro\n\n' + text + '\n\n# Here', extensions: [markdown({base: markdownLanguage}), blocks]});
+    return state.field(blocks).decos.size;
+  };
+  expect(render('[ToC]  ')).toBe(1);
+  expect(render('[toc] text')).toBe(0);
+  expect(render('[toc]\ntext')).toBe(0);
+});

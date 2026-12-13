@@ -284,11 +284,11 @@ func (msgs Messages) CustomCss() string {
 	return Catalog.Format(msgs.locale, "customCss", nil)
 }
 
-// CustomCssHint says "Custom styles. Save this file and reopen the window to apply them. For example:"
+// CustomCssHint says "Custom styles. Save this file and return to the editor to apply your changes."
 // in the language the app shows.
 func CustomCssHint() string { return In(i18n.Locale()).CustomCssHint() }
 
-// CustomCssHint says "Custom styles. Save this file and reopen the window to apply them. For example:"
+// CustomCssHint says "Custom styles. Save this file and return to the editor to apply your changes."
 // in the language of msgs.
 func (msgs Messages) CustomCssHint() string {
 	return Catalog.Format(msgs.locale, "customCssHint", nil)
@@ -372,6 +372,36 @@ func Done() string { return In(i18n.Locale()).Done() }
 // in the language of msgs.
 func (msgs Messages) Done() string {
 	return Catalog.Format(msgs.locale, "done", nil)
+}
+
+// EditHere says "Edit Source Here"
+// in the language the app shows.
+func EditHere() string { return In(i18n.Locale()).EditHere() }
+
+// EditHere says "Edit Source Here"
+// in the language of msgs.
+func (msgs Messages) EditHere() string {
+	return Catalog.Format(msgs.locale, "editHere", nil)
+}
+
+// EditLinkAddress says "Edit Link Address"
+// in the language the app shows.
+func EditLinkAddress() string { return In(i18n.Locale()).EditLinkAddress() }
+
+// EditLinkAddress says "Edit Link Address"
+// in the language of msgs.
+func (msgs Messages) EditLinkAddress() string {
+	return Catalog.Format(msgs.locale, "editLinkAddress", nil)
+}
+
+// EditSource says "Edit Document Source"
+// in the language the app shows.
+func EditSource() string { return In(i18n.Locale()).EditSource() }
+
+// EditSource says "Edit Document Source"
+// in the language of msgs.
+func (msgs Messages) EditSource() string {
+	return Catalog.Format(msgs.locale, "editSource", nil)
 }
 
 // EmptyMermaid says "Empty Mermaid diagram"
@@ -626,6 +656,16 @@ func (msgs Messages) InlineCode() string {
 	return Catalog.Format(msgs.locale, "inlineCode", nil)
 }
 
+// Insert says "Insert"
+// in the language the app shows.
+func Insert() string { return In(i18n.Locale()).Insert() }
+
+// Insert says "Insert"
+// in the language of msgs.
+func (msgs Messages) Insert() string {
+	return Catalog.Format(msgs.locale, "insert", nil)
+}
+
 // InsertImage says "Image…"
 // in the language the app shows.
 func InsertImage() string { return In(i18n.Locale()).InsertImage() }
@@ -724,6 +764,16 @@ func Link() string { return In(i18n.Locale()).Link() }
 // in the language of msgs.
 func (msgs Messages) Link() string {
 	return Catalog.Format(msgs.locale, "link", nil)
+}
+
+// LivePreview says "Return to Live Preview"
+// in the language the app shows.
+func LivePreview() string { return In(i18n.Locale()).LivePreview() }
+
+// LivePreview says "Return to Live Preview"
+// in the language of msgs.
+func (msgs Messages) LivePreview() string {
+	return Catalog.Format(msgs.locale, "livePreview", nil)
 }
 
 // MathBlock says "Math Block"
@@ -1324,6 +1374,16 @@ func Strike() string { return In(i18n.Locale()).Strike() }
 // in the language of msgs.
 func (msgs Messages) Strike() string {
 	return Catalog.Format(msgs.locale, "strike", nil)
+}
+
+// SyntaxText says "text"
+// in the language the app shows.
+func SyntaxText() string { return In(i18n.Locale()).SyntaxText() }
+
+// SyntaxText says "text"
+// in the language of msgs.
+func (msgs Messages) SyntaxText() string {
+	return Catalog.Format(msgs.locale, "syntaxText", nil)
 }
 
 // System says "Follow System"

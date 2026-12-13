@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test';
 import { ChangeSet, Text } from '@codemirror/state';
-import { changedText, countSelectionWords, countWords, documentHeadings, fuzzy, headings, imgAttrs, resolveSrc, reuseDocumentHeadings, sameHeadings, scanWordCount, setBaseDir, slug } from './util';
+import { changedText, countSelectionWords, countWords, decodeLink, headingIDs, documentHeadings, fuzzy, headings, imagePath, imgAttrs, parentDirectory, withinDirectory, resizeTag, resolveSrc, reuseDocumentHeadings, sameHeadings, scanWordCount, setBaseDir, slug } from './util';
 
 test('disk reload changes use editor offsets for CRLF, inserted lines and empty files', () => {
   const before = Text.of(['first', 'before', 'last']);
@@ -29,6 +29,7 @@ test('resolveSrc', () => {
   expect(resolveSrc('assets/a%20b.png')).toBe('img://localhost/Users/me/%E7%AC%94%E8%AE%B0/assets/a%20b.png');
   expect(resolveSrc('../a#1.png')).toBe('img://localhost/Users/me/%E7%AC%94%E8%AE%B0/../a%231.png');
   expect(resolveSrc('file:///tmp/a.png')).toBe('img://localhost/tmp/a.png');
+  expect(resolveSrc('assets/100%%20real.png')).toBe('img://localhost/Users/me/%E7%AC%94%E8%AE%B0/assets/100%25%20real.png');
   setBaseDir('C:\\Users\\me\\notes');
   expect(resolveSrc('assets/a%20b.png')).toBe('img://localhost/C%3A/Users/me/notes/assets/a%20b.png');
   expect(resolveSrc('D:\\img\\a.png')).toBe('img://localhost/D%3A/img/a.png');
@@ -172,4 +173,81 @@ test('fuzzy ranks names by how well the query fits', () => {
   expect(rank('read', ['docs/thread.md', 'README.md', 'read/later/notes.md', 'other.md'])).toEqual(['README.md', 'read/later/notes.md', 'docs/thread.md']);
   expect(fuzzy('xyz', 'readme.md')).toBe(-Infinity);
   expect(rank('', ['a.md'])).toEqual(['a.md']);
+});
+
+test('Latin text cannot absorb adjacent CJK characters into one word', () => {
+  expect(countWords('Hello中文2026世界')).toBe(6);
+  expect(countWords('中文Hello世界2026')).toBe(6);
+});
+
+test('a closing fence cannot become a Setext heading', () => {
+  expect(headings(['~~~', '# in code', '~~~', '---', 'Next', '==='])).toEqual([{ level: 1, line: 5, text: 'Next' }]);
+});
+
+test('a relative image path survives Markdown delimiters and percent encoding', () => {
+  const encoded = imagePath('assets/a(1) #2%?.png');
+  expect(encoded).toBe('assets/a%281%29%20%232%25%3F.png');
+  setBaseDir('/tmp');
+  expect(resolveSrc(encoded)).toBe('img://localhost/tmp/assets/a(1)%20%232%25%3F.png');
+});
+
+test('sidebar paths recognize drive roots and exact path boundaries', () => {
+  expect(parentDirectory('C:\\notes\\topic\\file.md')).toBe('C:\\notes\\topic');
+  expect(parentDirectory('C:\\notes')).toBe('C:\\');
+  expect(parentDirectory('C:\\')).toBe('C:\\');
+  expect(withinDirectory('C:\\', 'C:\\notes')).toBe(true);
+  expect(withinDirectory('C:\\notes', 'C:\\notes\\topic')).toBe(true);
+  expect(withinDirectory('C:\\notes', 'C:\\notes-old')).toBe(false);
+  expect(parentDirectory('/file.md')).toBe('/');
+  expect(parentDirectory('/')).toBe('/');
+  expect(withinDirectory('/', '/notes')).toBe(true);
+  expect(withinDirectory('/notes', '/notes-old')).toBe(false);
+});
+
+test('heading anchors count duplicates and avoid explicit IDs', () => {
+  const id = headingIDs(['user-content-intro-1']);
+  expect(['Intro', 'Intro!', '中文', 'Intro'].map(id)).toEqual(['user-content-intro', 'user-content-intro-2', 'user-content-中文', 'user-content-intro-3']);
+});
+
+test('links can mix literal percent signs with UTF-8 URI escapes', () => {
+  expect(decodeLink('100%%20%E4%B8%AD.md')).toBe('100% 中.md');
+  expect(decodeLink('100%.md')).toBe('100%.md');
+  expect(decodeLink('%FF.md')).toBe('%FF.md');
+});
+
+test('heading labels strip emphasis but preserve literal underscores in names', () => {
+  expect(headings(['# _Setup_ __guide__ snake_case foo_bar_baz']).map(h => h.text)).toEqual(['Setup guide snake_case foo_bar_baz']);
+});
+
+test('image attributes do not match text inside quotes', () => {
+  expect(imgAttrs('<img alt="a src=other.png width=50%" width="30%" src="real.png">')).toEqual({
+    src: 'real.png', alt: 'a src=other.png width=50%', width: '30%',
+  });
+});
+
+test('resizing an HTML image preserves its caption and custom attributes', () => {
+  const tag = '<img src="x&amp;y.png" alt="width=50%" title="a > b" loading="lazy" />';
+  const resized = resizeTag(tag, '50');
+  expect(imgAttrs(resized)).toEqual({ src: 'x&y.png', alt: 'width=50%', width: '50%' });
+  expect(resizeTag(resizeTag(resized, '33'), '100')).toBe(tag);
+});
+
+test('math contents are excluded from the outline and editing a delimiter invalidates the cache', () => {
+  const lines = ['$$', '# hidden', '$$', '', '# real'];
+  const before = Text.of(lines);
+  expect(documentHeadings(before)).toEqual([{ line: 5, level: 1, text: 'real' }]);
+  const changes = ChangeSet.of({ from: 0, to: 2, insert: 'plain' }, before.length);
+  const after = changes.apply(before);
+  reuseDocumentHeadings(before, after, changes);
+  expect(documentHeadings(after)).toEqual([{ line: 2, level: 1, text: 'hidden' }]);
+});
+
+test('outline labels match nested links, inline HTML and common entities', () => {
+  const list = headings(['# Read [this](a(1).md) now', '## A <em>test</em>', '### A &amp; B', '# ![Chart](a.png)']);
+  expect(list.map(h => h.text)).toEqual(['Read this now', 'A test', 'A & B', 'Chart']);
+});
+
+test('the outline recognizes formatted Setext labels but not code lines or empty ATX headings', () => {
+  const list = headings(['# ###', '', '**Strong**', '---', '', '    code', '---', '', '- item', '---', '', '# Real']);
+  expect(list).toEqual([{ level: 2, text: 'Strong', line: 3 }, { level: 1, text: 'Real', line: 12 }]);
 });

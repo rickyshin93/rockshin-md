@@ -20,7 +20,34 @@ export function mathEnd(text: string, start: number, max = text.length): number 
 }
 
 /** Strips the `$`s of math source. */
-export const texOf = (src: string) => src.trim().replace(/^\$\$?|\$\$?$/g, '').trim();
+export function texOf(src: string) {
+  const text = src.trim();
+  if (text.startsWith('$$')) return text.slice(2).replace(/\$\$$/, '').trim();
+  return text.replace(/^\$|\$$/g, '').trim();
+}
+
+export function closedMathLine(line: string) {
+  const trimmed = line.trimEnd();
+  return trimmed.length >= 4 && trimmed.endsWith('$$');
+}
+
+/** Recognize markers before Markdown removes escapes and list spacing. */
+export function documentMarkers(md: InstanceType<typeof MarkdownIt>) {
+  md.core.ruler.before('inline', 'document_markers', ({ tokens }) => {
+    for (let i = 1; i < tokens.length; i++) {
+      const token = tokens[i], paragraph = tokens[i - 1];
+      if (token.type !== 'inline' || paragraph.type !== 'paragraph_open') continue;
+      if (!paragraph.level && token.content.toLowerCase() === '[toc]') paragraph.attrSet('class', 'toc-marker');
+      const item = tokens[i - 2];
+      if (item?.type !== 'list_item_open') continue;
+      const task = /^\[([ xX])\]\s/.exec(token.content);
+      if (!task) continue;
+      item.attrSet('class', 'task');
+      const box = task[1] === ' ' ? 'box' : 'box checked';
+      token.content = `<span class="${box}"></span>` + token.content.slice(task[0].length);
+    }
+  });
+}
 
 /**
  * What the editor's syntax tree knows beyond GFM: `$inline$` and
@@ -51,7 +78,7 @@ export const extraSyntax: MarkdownConfig = {
     parse(cx, line) {
       if (line.text.slice(line.pos, line.pos + 2) !== '$$') return false;
       const from = cx.lineStart + line.pos;
-      let closed = line.text.length > line.pos + 3 && line.text.trimEnd().endsWith('$$');
+      let closed = closedMathLine(line.text.slice(line.pos));
       while (!closed && cx.nextLine()) closed = line.text.trimEnd().endsWith('$$');
       const to = closed ? cx.lineStart + line.text.length : cx.prevLineEnd();
       if (closed) cx.nextLine();
@@ -75,7 +102,7 @@ export const mathPlugin = (md: InstanceType<typeof MarkdownIt>) => {
     const text = (l: number) => state.src.slice(state.bMarks[l] + state.tShift[l], state.eMarks[l]);
     const first = text(start);
     if (!first.startsWith('$$')) return false;
-    let last = start, closed = first.length > 3 && first.trimEnd().endsWith('$$');
+    let last = start, closed = closedMathLine(first);
     while (!closed && last + 1 < end) closed = text(++last).trimEnd().endsWith('$$');
     if (silent) return true;
     const token = state.push('math_block', 'div', 0);

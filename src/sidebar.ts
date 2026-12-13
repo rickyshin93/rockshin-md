@@ -61,7 +61,8 @@ function createSidebar(view: EditorView, options: SidebarOptions, st: SidebarSta
     focusSearch();
   }
   $('side-toggle').onclick = () => toggle();
-  $('search-input').onkeydown = (e) => { if (e.key === 'Enter') use((panel) => void panel.search()); };
+  $('search-input').onkeydown = (e) => { if (!e.isComposing && e.key === 'Enter') use((panel) => void panel.search()); };
+  $('search-input').oninput = () => $('search-results').replaceChildren();
   for (const b of document.querySelectorAll<HTMLElement>('#side-tabs [data-tab]')) b.onclick = () => {
     st.tab = b.dataset.tab as Tab;
     save();

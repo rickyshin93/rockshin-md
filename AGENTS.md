@@ -2,6 +2,8 @@
 
 类 Typora 的所见即所得 Markdown 编辑器，macOS 优先。**性能是第一指标**，其次是简洁。
 
+界面入口、实现位置和验证命令见 [FEATURE_MAP.md](FEATURE_MAP.md)。
+
 ## 技术栈
 
 - 桌面壳：MyGo 0.10.0（Go + 系统 WKWebView），Go 1.27.4 装在 `.tools/go`，不动系统配置。

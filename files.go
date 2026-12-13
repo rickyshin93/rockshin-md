@@ -30,39 +30,54 @@ func isDocumentName(name string) bool {
 	return strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown") || strings.EqualFold(ext, ".txt")
 }
 
-// walkDocs visits the documents under root, without what is hidden and
-// without dependencies, until fn returns false.
-func walkDocs(root string, fn func(path string) bool) {
-	info, err := os.Lstat(root)
+// Image cleanup must also count references in notes hidden from search.
+func walkDocs(root string, includeHidden bool, fn func(path string) bool) error {
+	info, err := os.Stat(root)
 	if err != nil {
-		return
+		return err
 	}
 	if !info.IsDir() {
-		if !strings.HasPrefix(info.Name(), ".") && isDocumentName(info.Name()) {
+		if info.Mode().IsRegular() && (includeHidden || !strings.HasPrefix(info.Name(), ".")) && isDocumentName(info.Name()) {
 			fn(root)
 		}
-		return
+		return nil
 	}
 
+	var scanErr error
 	var walk func(string) bool
 	walk = func(dir string) bool {
 		f, err := os.Open(dir)
 		if err != nil {
+			scanErr = err
 			return true
 		}
-		items, _ := f.ReadDir(-1)
+		items, err := f.ReadDir(-1)
 		f.Close()
+		if err != nil {
+			scanErr = err
+		}
 		// Keep the lexical order of WalkDir, with only the items that can
 		// contribute to the result participating in the sort.
 		items = slices.DeleteFunc(items, func(item fs.DirEntry) bool {
 			name := item.Name()
-			if strings.HasPrefix(name, ".") {
+			if strings.HasPrefix(name, ".") && (!includeHidden || name == ".git") {
 				return true
 			}
 			if item.IsDir() {
 				return name == "node_modules"
 			}
-			return !isDocumentName(name)
+			if !isDocumentName(name) {
+				return true
+			}
+			if item.Type()&os.ModeSymlink != 0 {
+				info, err := os.Stat(filepath.Join(dir, name))
+				if err != nil {
+					scanErr = err
+					return true
+				}
+				return !info.Mode().IsRegular()
+			}
+			return !item.Type().IsRegular()
 		})
 		slices.SortFunc(items, func(a, b fs.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
 		for _, item := range items {
@@ -78,6 +93,7 @@ func walkDocs(root string, fn func(path string) bool) {
 		return true
 	}
 	walk(root)
+	return scanErr
 }
 
 func directoryPrefix(dir string) string {
@@ -95,7 +111,7 @@ func relativeDocument(root, prefix, path string) string {
 func (h *Host) ListFiles(root string) []Entry {
 	out := []Entry{}
 	prefix := directoryPrefix(root)
-	walkDocs(root, func(path string) bool {
+	walkDocs(root, false, func(path string) bool {
 		out = append(out, Entry{Name: relativeDocument(root, prefix, path), Path: path})
 		return len(out) < maxFiles
 	})
@@ -110,6 +126,26 @@ type Hit struct {
 	Text string `json:"text"`
 }
 
+// A CR on the buffer boundary may be the first half of CRLF.
+func documentLines(data []byte, atEOF bool) (int, []byte, error) {
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		end := i + 1
+		if data[i] == '\r' {
+			if end == len(data) && !atEOF {
+				return 0, nil, nil
+			}
+			if end < len(data) && data[end] == '\n' {
+				end++
+			}
+		}
+		return end, data[:i], nil
+	}
+	if atEOF && len(data) > 0 {
+		return len(data), data, nil
+	}
+	return 0, nil, nil
+}
+
 // searchFiles finds the lines containing query, whatever its case, in
 // the documents under root.
 func searchFiles(root, query string) []Hit {
@@ -122,7 +158,7 @@ func searchFiles(root, query string) []Hit {
 	var folded []byte
 	prefix := directoryPrefix(root)
 	files := 0
-	walkDocs(root, func(path string) bool {
+	walkDocs(root, false, func(path string) bool {
 		files++
 		f, err := os.Open(path)
 		if err != nil {
@@ -134,7 +170,8 @@ func searchFiles(root, query string) []Hit {
 			return files < maxFiles
 		}
 		sc := bufio.NewScanner(f)
-		sc.Buffer(buffer, maxSearch)
+		sc.Split(documentLines)
+		sc.Buffer(buffer, maxSearch+1)
 		var rel string
 		for line := 1; len(hits) < maxHits && sc.Scan(); line++ {
 			token := sc.Bytes()
@@ -225,35 +262,54 @@ func excerpt(text []byte, at int) string {
 func (h *Host) SearchFiles(root, query string) []Hit { return searchFiles(root, query) }
 
 // unused returns a name like base that nothing in dir has: "未命名.md", "未命名 2.md".
-func unused(dir, base, ext string) string {
+func (s *Store) unused(dir, base, ext string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	canonical := canon(dir)
 	for n := 1; ; n++ {
 		name := base + ext
 		if n > 1 {
 			name = fmt.Sprintf("%s %d%s", base, n, ext)
 		}
-		if _, err := os.Lstat(filepath.Join(dir, name)); err != nil {
-			return filepath.Join(dir, name)
+		path := filepath.Join(dir, name)
+		if _, err := os.Lstat(path); err == nil {
+			continue
+		}
+		// An open file can have been moved away while its tab still owns the path.
+		dest := filepath.Join(canonical, name)
+		occupied := false
+		for _, d := range s.docs {
+			if d.owns(dest) {
+				occupied = true
+				break
+			}
+		}
+		if !occupied {
+			return path
 		}
 	}
 }
 
 // CreateFile makes an empty document in a folder of the file tree.
 func (h *Host) CreateFile(dir string) (string, error) {
-	path := unused(dir, locales.Untitled(), ".md")
-	return path, os.WriteFile(path, nil, 0o644)
+	path := h.store.unused(dir, locales.Untitled(), ".md")
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	if err != nil {
+		return "", err
+	}
+	return path, file.Close()
 }
 
 // CreateFolder makes a folder in a folder of the file tree.
 func (h *Host) CreateFolder(dir string) (string, error) {
-	path := unused(dir, locales.NewFolder(), "")
+	path := h.store.unused(dir, locales.NewFolder(), "")
 	return path, os.Mkdir(path, 0o755)
 }
 
-// renamePath gives a file or folder another name in its folder. A
-// document renamed without an extension keeps the one it had.
-func renamePath(path, name string) (string, error) {
+// RenamePath changes a file or folder name and updates all affected windows.
+func (h *Host) RenamePath(path, name string) (string, error) {
 	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/:") {
+	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/:\`) {
 		return "", errors.New(locales.InvalidName())
 	}
 	if info, err := os.Stat(path); err == nil && !info.IsDir() && filepath.Ext(name) == "" {
@@ -263,20 +319,11 @@ func renamePath(path, name string) (string, error) {
 	if next == path {
 		return path, nil
 	}
-	if _, err := os.Lstat(next); err == nil && !strings.EqualFold(next, path) {
-		return "", errors.New(locales.NameTaken(name))
+	ids, err := h.store.Rename(path, next)
+	if err != nil {
+		return "", err
 	}
-	return next, os.Rename(path, next)
-}
-
-// RenamePath renames a file or folder of the file tree; the open
-// documents in it follow.
-func (h *Host) RenamePath(path, name string) (string, error) {
-	next, err := renamePath(path, name)
-	if err != nil || next == path {
-		return next, err
-	}
-	for _, id := range h.store.Moved(path, next) {
+	for _, id := range ids {
 		h.changed(h.owner(id))
 	}
 	return next, nil
@@ -286,23 +333,58 @@ func (h *Host) RenamePath(path, name string) (string, error) {
 // the user agrees; the tabs of the documents in it close.
 func (h *Host) TrashPath(ctx context.Context, path string) (bool, error) {
 	win := mygo.CallerWindow(ctx)
-	res, _ := mygo.Dialog.Message(mygo.MessageOptions{
+	res, err := mygo.Dialog.Message(mygo.MessageOptions{
 		Parent: win, Type: mygo.MessageWarning, Message: locales.TrashConfirm(filepath.Base(path)),
 		Buttons: []string{locales.Trash(), locales.Cancel()}, CancelButton: 1, DestructiveButtons: []int{0},
 	})
-	if res.Button != 0 {
-		return false, nil
-	}
-	if err := mygo.Shell.TrashItem(path); err != nil {
+	if err != nil || res.Button != 0 {
 		return false, err
 	}
-	for _, id := range h.store.Under(path) {
-		h.removeTab(id)
+	return h.trash(path, mygo.Shell.TrashItem)
+}
+
+func (h *Host) trash(path string, move func(string) error) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	// Removing a link does not remove its target. For real folders, flush
+	// each owning page once, even when a window has many tabs inside.
+	var closing []Doc
+	if info.Mode()&os.ModeSymlink == 0 {
+		root := canon(path)
+		flushed := make(map[*mygo.Window]bool)
+		for _, id := range h.store.Under(root) {
+			win := h.owner(id)
+			if win != nil && !flushed[win] {
+				if err := pushWindow(win); err != nil {
+					return false, err
+				}
+				flushed[win] = true
+			}
+			doc, ok := h.store.Get(id)
+			if !ok || !under(root, doc.Path) {
+				continue
+			}
+			if doc.Edited && !h.settle(win, id, false) {
+				return false, nil
+			}
+			closing = append(closing, doc)
+		}
+	}
+	if err := move(path); err != nil {
+		return false, err
+	}
+	for _, doc := range closing {
+		// A different window may have edited or saved as during a prompt.
+		if current, ok := h.store.Get(doc.ID); ok && current.Path == doc.Path && current.text == doc.text {
+			h.removeTab(doc.ID)
+		}
 	}
 	return true, nil
 }
 
-// MenuEntry is an item of a context menu a page asks for: one without a label separates.
+// MenuEntry uses edit:* for native editing commands and an empty ID and label for a separator.
 type MenuEntry struct {
 	ID       string      `json:"id"`
 	Label    string      `json:"label"`
@@ -321,6 +403,8 @@ func (h *Host) Popup(ctx context.Context, entries []MenuEntry) string {
 		for _, e := range entries {
 			item := &mygo.MenuItem{Label: e.Label, Disabled: e.Disabled}
 			switch {
+			case e.ID == "edit:cut", e.ID == "edit:copy", e.ID == "edit:paste", e.ID == "edit:selectAll":
+				item.Role = mygo.MenuRole(strings.TrimPrefix(e.ID, "edit:"))
 			case e.Label == "":
 				item = mygo.Separator()
 			case len(e.Submenu) > 0:

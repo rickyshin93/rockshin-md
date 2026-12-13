@@ -25,11 +25,18 @@ func displayName(doc Doc) string {
 	return doc.Name
 }
 
+// Jump accompanies the tab activation, including when another window owns it.
+type Jump struct {
+	Line   int    `json:"line,omitzero"`
+	Anchor string `json:"anchor,omitzero"`
+}
+
 // TabState is what a window shows of its tabs.
 type TabState struct {
+	Jump   *Jump   `json:"jump,omitzero"`
 	Tabs   []Doc   `json:"tabs"`
 	Active int     `json:"active"`
-	Text   *string `json:"text,omitempty"` // supplied with a newly opened active tab
+	Text   *string `json:"text,omitzero"` // supplied with a newly opened active tab
 }
 
 type StartupState struct {
@@ -40,8 +47,9 @@ type StartupState struct {
 
 // Reloaded is a document whose text was read from its file again.
 type Reloaded struct {
-	ID   int    `json:"id"`
-	Text string `json:"text"`
+	ID       int    `json:"id"`
+	Text     string `json:"text"`
+	Revision int    `json:"revision"`
 }
 
 var (
@@ -65,15 +73,17 @@ type tabs struct {
 // Host is what the pages call: the tabs of their windows and the
 // documents in them, saved as the user goes.
 type Host struct {
-	store        *Store
-	sessionFile  string
-	settingsFile string
-	cssFile      string
-	quitting     atomic.Bool
+	store         *Store
+	sessionFile   string
+	settingsFile  string
+	cssFile       string
+	quitting      atomic.Bool
+	preparingQuit atomic.Bool
 
 	// tell orders what windows and the session file are told: each is a
 	// snapshot, and a later one must not be overtaken by an earlier.
-	tell sync.Mutex
+	tell         sync.Mutex
+	saveSettings sync.Mutex
 
 	mu       sync.Mutex
 	settings Settings
@@ -111,6 +121,10 @@ func (h *Host) state(win *mygo.Window) TabState {
 func (h *Host) owner(id int) *mygo.Window {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	return h.ownerLocked(id)
+}
+
+func (h *Host) ownerLocked(id int) *mygo.Window {
 	for win, t := range h.wins {
 		if slices.Contains(t.ids, id) {
 			return win
@@ -121,20 +135,16 @@ func (h *Host) owner(id int) *mygo.Window {
 
 // changed tells a window its tabs again, and records the session.
 func (h *Host) changed(win *mygo.Window) {
-	h.changedWithContent(win, Doc{})
-}
-
-func (h *Host) changedWithContent(win *mygo.Window, opened Doc) {
-	h.emitTabs(win, opened)
+	h.emitTabs(win, TabState{})
 	h.persist()
 }
 
-func (h *Host) emitTabs(win *mygo.Window, opened Doc) {
+func (h *Host) emitTabs(win *mygo.Window, opened TabState) {
 	if win != nil && !win.IsDestroyed() {
 		h.tell.Lock()
 		state := h.state(win)
-		if opened.ID != 0 && state.Active == opened.ID {
-			state.Text = &opened.text
+		if state.Active == opened.Active {
+			state.Text, state.Jump = opened.Text, opened.Jump
 		}
 		Tabs.Emit(win, state)
 		h.tell.Unlock()
@@ -142,7 +152,7 @@ func (h *Host) emitTabs(win *mygo.Window, opened Doc) {
 }
 
 // persist records the tabs of every window for the next run.
-func (h *Host) persist() {
+func (h *Host) persist() error {
 	h.tell.Lock()
 	defer h.tell.Unlock()
 	h.mu.Lock()
@@ -166,7 +176,7 @@ func (h *Host) persist() {
 		}
 	}
 	h.mu.Unlock()
-	writeSession(h.sessionFile, s)
+	return writeSession(h.sessionFile, s)
 }
 
 // newWindow opens a window on the given documents, or on a new untitled one.
@@ -209,6 +219,7 @@ func (h *Host) attachTabs(win *mygo.Window, t tabs) {
 
 func (h *Host) restoreWindow(w sessionWindow, loadActive bool) tabs {
 	var restored tabs
+	seen := make(map[int]bool)
 	for i, tab := range w.Tabs {
 		var doc Doc
 		load := loadActive && i == w.Active
@@ -222,11 +233,17 @@ func (h *Host) restoreWindow(w sessionWindow, loadActive bool) tabs {
 				continue
 			}
 			doc = d
-		} else if doc = h.store.restore(tab.Draft, tab.Name, !load); !doc.Edited {
-			h.store.Close(doc.ID, false)
+		} else if doc = h.store.restore(tab.Draft, tab.Name, !load); doc.Path == "" && !doc.Edited {
+			h.store.Close(doc.ID, true)
 			continue
 		}
-		restored.ids = append(restored.ids, doc.ID)
+		if h.owner(doc.ID) != nil {
+			continue
+		}
+		if !seen[doc.ID] {
+			seen[doc.ID] = true
+			restored.ids = append(restored.ids, doc.ID)
+		}
 		if i == w.Active {
 			restored.active = doc.ID
 		}
@@ -325,30 +342,52 @@ func (h *Host) target() *mygo.Window {
 // show puts a document in a tab of the window and makes it the active
 // one; a document that has a tab already is shown there.
 func (h *Host) show(win *mygo.Window, doc Doc) {
-	if at := h.owner(doc.ID); at != nil {
-		win = at
-		win.Focus()
-	}
-	var opened Doc
+	h.showAt(win, doc, nil)
+}
+
+// Choosing the owner and claiming an unowned tab must be one operation.
+func (h *Host) selectTab(win *mygo.Window, doc Doc, jump *Jump) (*mygo.Window, TabState) {
 	h.mu.Lock()
-	if t := h.wins[win]; t != nil {
-		if !slices.Contains(t.ids, doc.ID) {
-			t.ids = append(t.ids, doc.ID)
-			opened = doc
+	defer h.mu.Unlock()
+	opened := TabState{Active: doc.ID, Jump: jump}
+	if at := h.ownerLocked(doc.ID); at != nil {
+		win = at
+		if opened.Jump == nil {
+			// Explicitly activate an existing tab without moving its caret.
+			opened.Jump = &Jump{}
 		}
+	} else if t := h.wins[win]; t != nil {
+		t.ids = append(t.ids, doc.ID)
+		opened.Text = &doc.text
+	}
+	if t := h.wins[win]; t != nil {
 		t.active = doc.ID
 	}
-	h.mu.Unlock()
-	h.changedWithContent(win, opened)
+	return win, opened
+}
+
+func (h *Host) showAt(win *mygo.Window, doc Doc, jump *Jump) {
+	win, opened := h.selectTab(win, doc, jump)
+	if opened.Text == nil && win != nil {
+		win.Focus()
+	}
+	h.emitTabs(win, opened)
+	h.persist()
 }
 
 func (h *Host) open(win *mygo.Window, path string) error {
+	return h.openAt(win, path, nil)
+}
+
+func (h *Host) openAt(win *mygo.Window, path string, jump *Jump) error {
 	doc, err := h.store.Open(path)
 	if err != nil {
 		return err
 	}
-	mygo.App.AddRecentDocument(doc.Path)
-	h.show(win, doc)
+	if doc.Path != "" {
+		mygo.App.AddRecentDocument(doc.Path)
+	}
+	h.showAt(win, doc, jump)
 	return nil
 }
 
@@ -365,7 +404,15 @@ func (h *Host) touch(id int) {
 		t.Reset(autosaveDelay)
 		return
 	}
-	h.timers[id] = time.AfterFunc(autosaveDelay, func() { h.save(id, false) })
+	h.timers[id] = time.AfterFunc(autosaveDelay, func() { h.autosave(id) })
+}
+
+// A pending timer can outlive a settings change or a draft's first Save As.
+func (h *Host) autosave(id int) {
+	doc, ok := h.store.Get(id)
+	if ok && (doc.Path == "" || h.GetSettings().Autosave) {
+		h.save(id, false)
+	}
 }
 
 // save writes a document and tells its window what became of it.
@@ -376,7 +423,7 @@ func (h *Host) save(id int, force bool) error {
 	}
 	after, err := h.store.Save(id, force)
 	if before.Edited != after.Edited || before.Conflict != after.Conflict {
-		h.emitTabs(h.owner(id), Doc{})
+		h.emitTabs(h.owner(id), TabState{})
 	}
 	return err
 }
@@ -398,6 +445,9 @@ func (h *Host) saveAs(win *mygo.Window, id int) error {
 		return mygo.ErrCanceled
 	}
 	if doc, err = h.store.SaveAs(id, path); err != nil {
+		if errors.Is(err, errConflict) {
+			h.emitTabs(h.owner(id), TabState{})
+		}
 		return err
 	}
 	mygo.App.AddRecentDocument(doc.Path)
@@ -414,20 +464,34 @@ func (h *Host) settle(win *mygo.Window, id int, keep bool) bool {
 		return true
 	}
 	ask := func(message, detail string, buttons ...string) int {
-		res, _ := mygo.Dialog.Message(mygo.MessageOptions{
+		res, err := mygo.Dialog.Message(mygo.MessageOptions{
 			Parent: win, Type: mygo.MessageWarning, Message: message, Detail: detail,
 			Buttons: buttons, DefaultButton: 0, CancelButton: 1, DestructiveButtons: []int{2},
 		})
+		if err != nil {
+			mygo.Dialog.Error(locales.SaveFailed(displayName(doc)), err.Error())
+			return 1
+		}
 		return res.Button
 	}
 	if doc.Path == "" {
-		if !doc.Edited || keep {
-			h.store.Save(id, false)
+		if keep {
+			if _, err := h.store.Save(id, false); err != nil {
+				mygo.Dialog.Error(locales.SaveFailed(displayName(doc)), err.Error())
+				return false
+			}
+			return true
+		}
+		if !doc.Edited {
 			return true
 		}
 		switch ask(locales.SaveUntitled(displayName(doc)), locales.SaveNewBeforeClosing(), locales.SavePrompt(), locales.Cancel(), locales.Discard()) {
 		case 0:
-			return h.saveAs(win, id) == nil
+			err := h.saveAs(win, id)
+			if err != nil && !errors.Is(err, mygo.ErrCanceled) {
+				mygo.Dialog.Error(locales.SaveFailed(displayName(doc)), err.Error())
+			}
+			return err == nil
 		case 2:
 			return true
 		}
@@ -482,6 +546,12 @@ func (h *Host) forget(id int, keepDraft bool) {
 	h.store.Close(id, keepDraft)
 }
 
+// Eval waits for the promise, including edits still in the page's debounce timer.
+func pushWindow(win *mygo.Window) error {
+	_, err := win.Page().Eval("globalThis.__app?.push()")
+	return err
+}
+
 // beforeQuit saves everything. The tabs open again next time, untitled
 // ones from their drafts, so quitting asks nothing, except about what it
 // can't decide: a document another app changed too, and, when documents
@@ -493,29 +563,40 @@ func (h *Host) beforeQuit(e *mygo.QuitEvent) {
 	h.mu.Lock()
 	wins := slices.Clone(h.order)
 	h.mu.Unlock()
-	auto := h.GetSettings().Autosave
-	var open []func() bool
-	for _, win := range wins {
-		for _, doc := range h.state(win).Tabs {
-			// Untitled ones are kept as drafts; the others are saved, or have nothing to save.
-			if doc.Path == "" || (auto && h.save(doc.ID, false) == nil) || (!auto && !doc.Edited) {
-				h.store.Save(doc.ID, false)
-				continue
-			}
-			open = append(open, func() bool { h.show(win, doc); return h.settle(win, doc.ID, true) })
-		}
+	if len(wins) == 0 {
+		return // Closing the last window already saved the session to reopen.
 	}
-	h.persist()
-	if len(open) == 0 || e.SessionEnding {
-		h.quitting.Store(true)
+	if e.SessionEnding {
+		// The OS will not wait for asynchronous page calls or dialogs.
+		for _, win := range wins {
+			for _, doc := range h.state(win).Tabs {
+				h.autosave(doc.ID)
+			}
+		}
+		h.persist()
 		return
 	}
 	e.PreventDefault()
+	if !h.preparingQuit.CompareAndSwap(false, true) {
+		return
+	}
 	go func() {
-		for _, settled := range open {
-			if !settled() {
+		defer h.preparingQuit.Store(false)
+		for _, win := range wins {
+			if err := pushWindow(win); err != nil {
+				mygo.Dialog.Error(locales.SaveFailed(win.Title()), err.Error())
 				return
 			}
+			for _, doc := range h.state(win).Tabs {
+				if !h.settle(win, doc.ID, true) {
+					h.show(win, doc)
+					return
+				}
+			}
+		}
+		if err := h.persist(); err != nil {
+			mygo.Dialog.Error(locales.SaveFailed(filepath.Base(h.sessionFile)), err.Error())
+			return
 		}
 		h.quitting.Store(true)
 		mygo.App.Quit()
@@ -539,22 +620,22 @@ func (h *Host) Startup(ctx context.Context) (StartupState, error) {
 func (h *Host) Content(id int) (string, error) { return h.store.Text(id) }
 
 // SetContent replaces a document's text, as the user types; it is saved a moment later.
-func (h *Host) SetContent(id int, text string) error {
+func (h *Host) SetContent(id int, text string, revision int) (int, error) {
 	before, _ := h.store.Get(id)
-	after, err := h.store.Set(id, text)
+	after, err := h.store.Set(id, text, revision)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	h.touch(id)
-	if before.Edited != after.Edited {
+	if before.Edited != after.Edited || before.Conflict != after.Conflict {
 		win := h.owner(id)
 		if after.Path == "" {
 			h.changed(win) // Empty untitled tabs are absent from the session.
 		} else {
-			h.emitTabs(win, Doc{})
+			h.emitTabs(win, TabState{})
 		}
 	}
-	return nil
+	return after.Revision, nil
 }
 
 // NewTab opens an untitled document in the window.
@@ -601,6 +682,11 @@ func (h *Host) OpenPath(ctx context.Context, path string) error {
 	return h.open(mygo.CallerWindow(ctx), path)
 }
 
+// OpenAt opens a link or search result in the window that owns the document.
+func (h *Host) OpenAt(ctx context.Context, path string, jump Jump) error {
+	return h.openAt(mygo.CallerWindow(ctx), path, &jump)
+}
+
 // Save saves a document now; an untitled one asks where.
 func (h *Host) Save(ctx context.Context, id int) error {
 	if doc, ok := h.store.Get(id); ok && doc.Path == "" {
@@ -619,13 +705,13 @@ func (h *Host) KeepMine(id int) error { return h.save(id, true) }
 
 // Revert gives up a document's unsaved text for what its file has.
 func (h *Host) Revert(ctx context.Context, id int) error {
-	if _, err := h.store.Revert(id); err != nil {
+	doc, err := h.store.Revert(id)
+	if err != nil {
 		return err
 	}
-	text, _ := h.store.Text(id)
 	win := mygo.CallerWindow(ctx)
-	Reload.Emit(win, Reloaded{ID: id, Text: text})
-	h.emitTabs(win, Doc{})
+	Reload.Emit(win, Reloaded{ID: id, Text: doc.text, Revision: doc.Revision})
+	h.emitTabs(win, TabState{})
 	return nil
 }
 
@@ -637,22 +723,19 @@ func (h *Host) Check(ctx context.Context) {
 	for _, before := range h.state(win).Tabs {
 		after, reloaded := h.store.Check(before.ID)
 		if reloaded {
-			Reload.Emit(win, Reloaded{ID: after.ID, Text: after.text})
+			Reload.Emit(win, Reloaded{ID: after.ID, Text: after.text, Revision: after.Revision})
 		}
 		changed = changed || before.Edited != after.Edited || before.Conflict != after.Conflict
 	}
 	if changed {
-		h.emitTabs(win, Doc{})
+		h.emitTabs(win, TabState{})
 	}
 }
 
 // Flush saves the window's documents now, as it loses the focus.
 func (h *Host) Flush(ctx context.Context) {
-	if !h.GetSettings().Autosave {
-		return
-	}
 	for _, doc := range h.state(mygo.CallerWindow(ctx)).Tabs {
-		h.save(doc.ID, false)
+		h.autosave(doc.ID)
 	}
 }
 
@@ -710,7 +793,10 @@ func (h *Host) CloseWindow(ctx context.Context) {
 		}
 	}
 	if last {
-		h.persist()
+		if err := h.persist(); err != nil {
+			mygo.Dialog.Error(locales.SaveFailed(filepath.Base(h.sessionFile)), err.Error())
+			return
+		}
 	}
 	h.drop(win, last)
 	if !last {

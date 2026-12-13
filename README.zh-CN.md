@@ -5,8 +5,9 @@ Rockshin MD 是一款开源、本地优先的桌面 Markdown 编辑器。边写�
 [官网](https://rickyshin93.github.io/rockshin-md/zh/) · [下载安装包](https://github.com/rickyshin93/rockshin-md/releases/latest) · [English](README.md)
 
 - 用标签页、文件树和大纲在多个文稿之间切换。
+- 正文右键可查看 Markdown 写法、设置格式或编辑整篇源码。右键图片、表格或图表可就地编辑源码。按住 Shift 右键打开系统菜单。
 - 即时预览 Mermaid、公式、表格、脚注和本地图片。
-- 导出 PDF 或独立 HTML。含公式的 HTML 会引用在线 KaTeX 样式。
+- 导出 PDF 或独立 HTML。含公式的 HTML 会内嵌公式样式和字体，离线也能显示。
 - 默认自动保存已命名文稿，恢复未命名草稿时会重新打开对应标签页。
 
 界面默认跟随系统语言，也可以在「设置 → 语言」选择简体中文或英文。

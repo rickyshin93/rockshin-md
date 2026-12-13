@@ -31,6 +31,8 @@ export interface Doc {
    * document had such text: saving would lose one of the two.
    */
   conflict: boolean;
+  /** Revision changes when a disk reload replaces the editor's starting text. */
+  revision: number;
 }
 
 /** Entry is a document returned by quick open. */
@@ -48,7 +50,13 @@ export interface Hit {
   text: string;
 }
 
-/** MenuEntry is an item of a context menu a page asks for: one without a label separates. */
+/** Jump accompanies the tab activation, including when another window owns it. */
+export interface Jump {
+  line?: number;
+  anchor?: string;
+}
+
+/** MenuEntry uses edit:* for native editing commands and an empty ID and label for a separator. */
 export interface MenuEntry {
   id: string;
   label: string;
@@ -61,6 +69,7 @@ export interface MenuEntry {
 export interface Reloaded {
   id: number;
   text: string;
+  revision: number;
 }
 
 /** Settings are the user's preferences, shared by every window. */
@@ -90,6 +99,7 @@ export interface StartupState {
 
 /** TabState is what a window shows of its tabs. */
 export interface TabState {
+  jump?: Jump;
   tabs: Doc[];
   active: number;
   /** supplied with a newly opened active tab */
@@ -168,6 +178,8 @@ export const Host = {
   moveTab: bind<[number, number], void>("Host.MoveTab", (id: number, index: number) => [id, index]),
   /** NewTab opens an untitled document in the window. */
   newTab: bind<[], void>("Host.NewTab", () => []),
+  /** OpenAt opens a link or search result in the window that owns the document. */
+  openAt: bind<[string, Jump], void>("Host.OpenAt", (path: string, jump: Jump) => [path, jump]),
   /** OpenDialog asks which documents to open, and opens them in tabs. */
   openDialog: bind<[], void>("Host.OpenDialog", () => []),
   /** OpenLink opens a web or mail link in the system's app for it. */
@@ -183,10 +195,7 @@ export const Host = {
   popup: bind<[MenuEntry[]], string>("Host.Popup", (entries: MenuEntry[]) => [entries]),
   /** Print shows the print dialog of the window's page. */
   print: bind<[], void>("Host.Print", () => []),
-  /**
-   * RenamePath renames a file or folder of the file tree; the open
-   * documents in it follow.
-   */
+  /** RenamePath changes a file or folder name and updates all affected windows. */
   renamePath: bind<[string, string], string>("Host.RenamePath", (path: string, name: string) => [path, name]),
   /** Reveal shows a file in Finder. */
   reveal: bind<[string], void>("Host.Reveal", (path: string) => [path]),
@@ -213,7 +222,7 @@ export const Host = {
   /** Session returns the tabs of the window. */
   session: bind<[], TabState>("Host.Session", () => []),
   /** SetContent replaces a document's text, as the user types; it is saved a moment later. */
-  setContent: bind<[number, string], void>("Host.SetContent", (id: number, text: string) => [id, text]),
+  setContent: bind<[number, string, number], number>("Host.SetContent", (id: number, text: string, revision: number) => [id, text, revision]),
   /** SetLanguage changes the shared application language. */
   setLanguage: bind<[string], void>("Host.SetLanguage", (language: string) => [language]),
   /** SetSettings changes the preferences, for every window and the next run. */

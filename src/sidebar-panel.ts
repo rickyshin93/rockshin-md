@@ -1,6 +1,6 @@
 import { messages as t } from './locales';
 import type { EditorView } from '@codemirror/view';
-import { gotoLine } from './blocks';
+import { gotoHeading } from './blocks';
 import { Host, type MenuEntry } from './mygo';
 import { documentHeadings, type Heading, parentDirectory, withinDirectory } from './util';
 import type { SidebarOptions, SidebarState } from './sidebar';
@@ -18,7 +18,7 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
     const row = (event.target as Element).closest('.row');
     if (row?.parentElement !== box) return;
     const index = Array.prototype.indexOf.call(box.children, row);
-    gotoLine(view, outlined[index].line);
+    gotoHeading(view, outlined, index);
   };
 
   function outline() {
@@ -77,7 +77,7 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
 
   // Turns a row into a field for the item's new name.
   function rename(row: HTMLElement, target: string, dir: boolean) {
-    const name = target.slice(target.lastIndexOf('/') + 1), input = Object.assign(document.createElement('input'), { value: name, spellcheck: false });
+    const name = target.slice(Math.max(target.lastIndexOf('/'), target.lastIndexOf('\\')) + 1), input = Object.assign(document.createElement('input'), { value: name, spellcheck: false });
     renaming = '';
     row.replaceChildren(input);
     row.onclick = null;
@@ -99,7 +99,12 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
       } catch (err) { report(err); }
       await files();
     };
-    input.onkeydown = (e) => { if (e.key === 'Enter') void finish(true); else if (e.key === 'Escape') void finish(false); e.stopPropagation(); };
+    input.onkeydown = (e) => {
+      e.stopPropagation();
+      if (e.isComposing) return;
+      if (e.key === 'Enter') void finish(true);
+      else if (e.key === 'Escape') void finish(false);
+    };
     input.onblur = () => void finish(true);
     requestAnimationFrame(() => { input.focus(); input.setSelectionRange(0, dir || !name.includes('.') ? name.length : name.lastIndexOf('.')); });
   }
@@ -206,11 +211,15 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
     }
   }
 
+  let searchRoot: string | undefined, searchRequest = 0;
   async function search() {
-    const query = ($('search-input') as HTMLInputElement).value, box = $('search-results');
-    if (!st.root) return box.replaceChildren(el('p', { textContent: t.chooseOrSave() }));
+    const input = $('search-input') as HTMLInputElement, query = input.value, box = $('search-results');
+    const request = ++searchRequest, root = searchRoot = st.root;
+    if (!root) return box.replaceChildren(el('p', { textContent: t.chooseOrSave() }));
     if (!query.trim()) return box.replaceChildren();
-    const hits = await Host.searchFiles(st.root, query).catch((err) => { report(err); return []; });
+    const current = () => request === searchRequest && root === st.root && query === input.value;
+    const hits = await Host.searchFiles(root, query).catch((err) => { if (current()) report(err); });
+    if (!hits || !current()) return;
     const rows: HTMLElement[] = [];
     let file = '';
     for (const hit of hits) {
@@ -229,6 +238,10 @@ export function createSidebarPanel(view: EditorView, st: SidebarState, { open, r
     if (!st.open) return;
     if (st.tab === 'files') void files();
     else if (st.tab === 'outline' && renderOutline) outline();
+    else if (st.tab === 'search' && searchRoot !== undefined && searchRoot !== st.root) {
+      $('search-results').replaceChildren();
+      void search();
+    }
   }
   addEventListener('focus', () => { if (st.open && st.tab === 'files' && !renaming && !$('files').querySelector('input')) void files(); });
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 	"unsafe"
 
 	"github.com/rickyshin93/rockshin-md/locales"
@@ -38,10 +38,13 @@ type Doc struct {
 	// Conflict reports that the file changed or went away while the
 	// document had such text: saving would lose one of the two.
 	Conflict bool `json:"conflict"`
+	// Revision changes when a disk reload replaces the editor's starting text.
+	Revision int `json:"revision"`
 
 	text     string
 	saved    [sha256.Size]byte // of the file's content, as last read or written
-	mtime    time.Time
+	disk     os.FileInfo       // identity and timestamps of the last disk snapshot
+	stale    bool              // pending input was based on a revision before a reload
 	size     int64
 	draft    string // where an untitled document's text is kept between runs
 	deferred bool   // a restored file or draft whose text will be read when first needed
@@ -58,6 +61,16 @@ type Store struct {
 }
 
 func newStore(dir string) *Store { return &Store{dir: dir, docs: map[int]*Doc{}} }
+
+// A draft file belongs to its untitled document until Save As or close.
+func (d *Doc) owns(path string) bool {
+	if d.Path != "" {
+		return sameDocumentPath(d.Path, path)
+	}
+	// Keep the session's original spelling. Resolve a draft's parent only
+	// for matching filenames, never for every tab on every open.
+	return strings.EqualFold(filepath.Base(d.draft), filepath.Base(path)) && sameDocumentPath(canon(d.draft), path)
+}
 
 func (s *Store) add(d *Doc) *Doc {
 	s.next++
@@ -106,9 +119,17 @@ func (s *Store) New() Doc { return s.restore("", "", false) }
 func (s *Store) restore(draft, name string, deferred bool) Doc {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if draft != "" {
+		path := canon(draft)
+		for _, open := range s.docs {
+			if open.owns(path) {
+				return *open
+			}
+		}
+	}
 	d := &Doc{Name: name, draft: draft}
 	if draft == "" {
-		d.draft = filepath.Join(s.dir, fmt.Sprintf("%d.md", time.Now().UnixNano()))
+		d.draft = filepath.Join(s.dir, rand.Text()+".md")
 	} else if deferred {
 		if info, err := os.Stat(draft); err == nil && info.Mode().IsRegular() && info.Size() > 0 {
 			d.deferred, d.Edited = true, true
@@ -138,60 +159,68 @@ func (s *Store) restore(draft, name string, deferred bool) Doc {
 	return *s.add(d)
 }
 
-func documentInfo(path string) (os.FileInfo, error) {
+func checkDocument(path string) error {
 	info, err := os.Stat(path)
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
 	}
 	if info.Size() > maxDoc {
-		return nil, errors.New(locales.DocumentTooLarge())
+		return errors.New(locales.DocumentTooLarge())
 	}
-	return info, nil
+	return nil
 }
 
-func readDocument(path string) (string, [sha256.Size]byte, time.Time, error) {
+func readDocument(path string) (string, [sha256.Size]byte, os.FileInfo, error) {
 	var saved [sha256.Size]byte
+	// Opening a named pipe would wait for a writer with the store locked.
+	if err := checkDocument(path); err != nil {
+		return "", saved, nil, err
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return "", saved, time.Time{}, err
+		return "", saved, nil, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return "", saved, time.Time{}, err
+		return "", saved, nil, err
 	}
 	if info.Size() > maxDoc {
-		return "", saved, time.Time{}, errors.New(locales.DocumentTooLarge())
+		return "", saved, nil, errors.New(locales.DocumentTooLarge())
 	}
 	data := bytes.NewBuffer(make([]byte, 0, int(info.Size())+bytes.MinRead))
 	if _, err := data.ReadFrom(io.LimitReader(f, maxDoc+1)); err != nil {
-		return "", saved, time.Time{}, err
+		return "", saved, nil, err
 	}
 	if data.Len() > maxDoc {
-		return "", saved, time.Time{}, errors.New(locales.DocumentTooLarge())
+		return "", saved, nil, errors.New(locales.DocumentTooLarge())
 	}
 	b := data.Bytes()
 	saved = sha256.Sum256(b)
 	// Small documents do not need to keep the buffer's spare capacity.
 	if len(b) < bytes.MinRead {
-		return string(b), saved, info.ModTime(), nil
+		return string(b), saved, info, nil
 	}
 	// This buffer is never reused or exposed as bytes. Its contents become the immutable document text.
-	return unsafe.String(unsafe.SliceData(b), len(b)), saved, info.ModTime(), nil
+	return unsafe.String(unsafe.SliceData(b), len(b)), saved, info, nil
 }
 
-func (d *Doc) acceptDisk(text string, saved [sha256.Size]byte, mtime time.Time) {
-	d.text, d.saved, d.mtime, d.size = text, saved, mtime, int64(len(text))
+func (d *Doc) acceptDisk(text string, saved [sha256.Size]byte, info os.FileInfo) {
+	d.text, d.saved, d.disk, d.size = text, saved, info, int64(len(text))
+	d.stale = false
 	d.Edited, d.Conflict, d.deferred = false, false, false
 }
 
 // read loads a document's file into it.
 func (d *Doc) read() error {
-	text, saved, mtime, err := readDocument(d.Path)
+	text, saved, info, err := readDocument(d.Path)
 	if err != nil {
 		return err
 	}
-	d.acceptDisk(text, saved, mtime)
+	d.acceptDisk(text, saved, info)
 	return nil
 }
 
@@ -226,7 +255,7 @@ func (s *Store) open(path string, deferred bool) (Doc, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, d := range s.docs {
-		if d.Path == path {
+		if d.owns(path) {
 			if !deferred {
 				if err := d.load(); err != nil {
 					return Doc{}, err
@@ -237,12 +266,8 @@ func (s *Store) open(path string, deferred bool) (Doc, error) {
 	}
 	d := &Doc{Path: path, Name: filepath.Base(path), deferred: deferred}
 	if deferred {
-		info, err := documentInfo(path)
-		if err != nil {
+		if err := checkDocument(path); err != nil {
 			return Doc{}, err
-		}
-		if !info.Mode().IsRegular() {
-			return Doc{}, &os.PathError{Op: "open", Path: path, Err: os.ErrInvalid}
 		}
 	} else if err := d.read(); err != nil {
 		return Doc{}, err
@@ -251,7 +276,7 @@ func (s *Store) open(path string, deferred bool) (Doc, error) {
 }
 
 // Set replaces a document's text, as the user types.
-func (s *Store) Set(id int, text string) (Doc, error) {
+func (s *Store) Set(id int, text string, revision int) (Doc, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	d, err := s.get(id)
@@ -267,35 +292,55 @@ func (s *Store) Set(id int, text string) (Doc, error) {
 	d.text = text
 	if d.Path == "" {
 		d.Edited = text != ""
-		d.mtime = time.Time{} // text changed since the last draft write
+		d.disk = nil // text changed since the last draft write
 	} else {
-		d.Edited = int64(len(text)) != d.size || sha256.Sum256([]byte(text)) != d.saved
+		// In a conflict the previous saved bytes may no longer exist.
+		// Only a comparison with the actual file can mark the text clean.
+		d.Edited = d.Conflict || int64(len(text)) != d.size || sha256.Sum256([]byte(text)) != d.saved
+		// A keystroke can arrive after Check read a newer file, but before
+		// the editor accepted that reload. Keep both versions in this case.
+		if d.Edited && revision != d.Revision {
+			d.Conflict, d.stale = true, true
+		}
 	}
 	return *d, nil
 }
 
-// changed reports whether the document's file is not what the document
-// last read or wrote: other content, or gone.
-func (d *Doc) changed() bool {
-	info, err := os.Stat(d.Path)
-	return d.changedSince(info, err)
+func (d *Doc) sameSnapshot(info os.FileInfo) bool {
+	return d.disk != nil && os.SameFile(d.disk, info) && info.Size() == d.disk.Size() && info.ModTime().Equal(d.disk.ModTime())
 }
 
 func (d *Doc) changedSince(info os.FileInfo, err error) bool {
 	if err != nil {
 		return true
 	}
-	if info.Size() != d.size {
+	if !info.Mode().IsRegular() || (info.Size() != d.size && info.Size() != int64(len(d.text))) {
 		return true
 	}
-	if info.ModTime().Equal(d.mtime) {
+	// Metadata is a useful shortcut on focus, but an editor or sync tool
+	// can preserve both size and mtime. Verify the bytes before replacing.
+	f, err := os.Open(d.Path)
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	hash := sha256.New()
+	if _, err := io.Copy(hash, io.LimitReader(f, info.Size()+1)); err != nil {
+		return true
+	}
+	sum := [sha256.Size]byte(hash.Sum(nil))
+	// Both editors may have made the very same edit, or the original
+	// file may have reappeared. Neither requires rewriting it.
+	if d.Edited && (sum != d.saved || d.Conflict) && info.Size() == int64(len(d.text)) && sum == sha256.Sum256([]byte(d.text)) {
+		d.acceptDisk(d.text, sum, info)
 		return false
 	}
-	b, err := os.ReadFile(d.Path)
-	if err != nil || sha256.Sum256(b) != d.saved {
+	if sum != d.saved {
 		return true
 	}
-	d.mtime, d.size = info.ModTime(), info.Size() // touched, not changed
+	// An external edit was undone. Edits arriving from a stale page still
+	// require confirmation even though the last disk snapshot matches.
+	d.disk, d.Conflict = info, d.stale
 	return false
 }
 
@@ -309,6 +354,10 @@ func (s *Store) Save(id int, force bool) (Doc, error) {
 	if err != nil {
 		return Doc{}, err
 	}
+	return d.save(force)
+}
+
+func (d *Doc) save(force bool) (Doc, error) {
 	if d.deferred {
 		if !force {
 			return *d, nil
@@ -324,8 +373,8 @@ func (s *Store) Save(id int, force bool) (Doc, error) {
 			}
 			return *d, nil
 		}
-		if !force && !d.mtime.IsZero() {
-			if info, err := os.Stat(d.draft); err == nil && info.Mode().IsRegular() && info.Size() == int64(len(d.text)) && info.ModTime().Equal(d.mtime) {
+		if !force && d.disk != nil {
+			if info, err := os.Stat(d.draft); err == nil && d.sameSnapshot(info) {
 				return *d, nil
 			}
 		}
@@ -335,20 +384,21 @@ func (s *Store) Save(id int, force bool) (Doc, error) {
 		if err := writeFile(d.draft, d.text); err != nil {
 			return *d, err
 		}
-		if info, err := os.Stat(d.draft); err == nil {
-			d.mtime = info.ModTime()
+		d.disk, _ = os.Stat(d.draft)
+		return *d, nil
+	}
+	if !force {
+		info, err := os.Stat(d.Path)
+		if err != nil || !info.Mode().IsRegular() || d.Edited && (d.changedSince(info, nil) || d.Conflict) {
+			d.Edited, d.Conflict = true, true
+			return *d, errConflict
 		}
-		return *d, nil
+		if !d.Edited {
+			d.Conflict = false
+			return *d, nil
+		}
 	}
-	if !d.Edited && !force {
-		d.Conflict = false
-		return *d, nil
-	}
-	if !force && (d.Conflict || d.changed()) {
-		d.Conflict = true
-		return *d, errConflict
-	}
-	err = d.write(d.Path)
+	err := d.write(d.Path)
 	return *d, err
 }
 
@@ -357,11 +407,8 @@ func (d *Doc) write(path string) error {
 		return err
 	}
 	d.Path, d.Name = path, filepath.Base(path)
-	d.saved, d.size = sha256.Sum256([]byte(d.text)), int64(len(d.text))
-	if info, err := os.Stat(path); err == nil {
-		d.mtime = info.ModTime()
-	}
-	d.Edited, d.Conflict = false, false
+	info, _ := os.Stat(path)
+	d.acceptDisk(d.text, sha256.Sum256([]byte(d.text)), info)
 	return nil
 }
 
@@ -374,9 +421,16 @@ func (s *Store) SaveAs(id int, path string) (Doc, error) {
 	if err != nil {
 		return Doc{}, err
 	}
-	path = canon(path) // as Open knows files, so that this one is not opened a second time
+	path, err = filepath.Abs(path)
+	if err != nil {
+		return *d, err
+	}
+	path = canon(path)
+	if sameDocumentPath(d.Path, path) {
+		return d.save(false)
+	}
 	for _, o := range s.docs {
-		if o != d && o.Path == path {
+		if o != d && o.owns(path) {
 			return *d, errors.New(locales.FileAlreadyOpen())
 		}
 	}
@@ -387,7 +441,9 @@ func (s *Store) SaveAs(id int, path string) (Doc, error) {
 		return *d, err
 	}
 	if d.draft != "" {
-		os.Remove(d.draft)
+		if !sameDocumentPath(canon(d.draft), path) {
+			os.Remove(d.draft)
+		}
 		d.draft = ""
 	}
 	return *d, nil
@@ -407,7 +463,7 @@ func (s *Store) Check(id int) (doc Doc, reloaded bool) {
 		return *d, false
 	}
 	info, err := os.Stat(d.Path)
-	if err == nil && info.Size() == d.size && info.ModTime().Equal(d.mtime) {
+	if err == nil && !d.Conflict && d.sameSnapshot(info) {
 		return *d, false
 	}
 	if d.Edited || d.size > maxDoc {
@@ -423,16 +479,17 @@ func (s *Store) Check(id int) (doc Doc, reloaded bool) {
 		d.Edited, d.Conflict = true, true
 		return *d, false
 	}
-	text, saved, mtime, err := readDocument(d.Path)
+	text, saved, info, err := readDocument(d.Path)
 	if err != nil {
 		d.Edited, d.Conflict = true, true
 		return *d, false
 	}
 	if saved == d.saved {
-		d.mtime, d.size = mtime, int64(len(text))
+		d.disk = info
 		return *d, false
 	}
-	d.acceptDisk(text, saved, mtime)
+	d.acceptDisk(text, saved, info)
+	d.Revision++
 	return *d, true
 }
 
@@ -445,6 +502,9 @@ func (s *Store) Revert(id int) (Doc, error) {
 		return Doc{}, err
 	}
 	err = d.read()
+	if err == nil {
+		d.Revision++
+	}
 	return *d, err
 }
 
@@ -471,9 +531,40 @@ func canon(path string) string {
 	return path
 }
 
-// under reports whether path is dir or in it.
+// EvalSymlinks preserves user-supplied casing on macOS. Ask the volume
+// only for case variants, since two such names may also be distinct files.
+func sameDocumentPath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if !strings.EqualFold(a, b) {
+		return false
+	}
+	x, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	y, err := os.Stat(b)
+	return err == nil && os.SameFile(x, y)
+}
+
+// documentSuffix returns the part below dir, including its leading separator.
+// Check case aliases while the original directory still exists.
+func documentSuffix(dir, path string) (string, bool) {
+	sep := string(filepath.Separator)
+	if path == dir || strings.HasPrefix(path, strings.TrimSuffix(dir, sep)+sep) {
+		return path[len(dir):], true
+	}
+	prefix := path
+	for range strings.Count(path, sep) - strings.Count(dir, sep) {
+		prefix = prefix[:strings.LastIndex(prefix, sep)]
+	}
+	return path[len(prefix):], sameDocumentPath(dir, prefix)
+}
+
 func under(dir, path string) bool {
-	return path == dir || strings.HasPrefix(path, dir+string(filepath.Separator))
+	_, ok := documentSuffix(dir, path)
+	return ok
 }
 
 // Under returns the documents whose files are a file or in a folder.
@@ -490,21 +581,51 @@ func (s *Store) Under(path string) []int {
 	return ids
 }
 
-// Moved makes the documents of a file or folder that was renamed follow
-// it, and returns them.
-func (s *Store) Moved(from, to string) []int {
-	from, to = canon(from), canon(to)
+// Rename holds the store lock across the move so an autosave cannot use
+// the old path, and a missing open file retains its place in the store.
+func (s *Store) Rename(path, next string) ([]int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var ids []int
+	original, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if target, err := os.Lstat(next); err == nil {
+		if !strings.EqualFold(next, path) || !os.SameFile(original, target) {
+			return nil, errors.New(locales.NameTaken(filepath.Base(next)))
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	// Renaming a symlink moves only the entry, never its target.
+	source := filepath.Join(canon(filepath.Dir(path)), filepath.Base(path))
+	targetPath := filepath.Join(canon(filepath.Dir(next)), filepath.Base(next))
+	moves := make(map[int]string)
 	for id, d := range s.docs {
-		if d.Path != "" && under(from, d.Path) {
-			d.Path = to + strings.TrimPrefix(d.Path, from)
-			d.Name = filepath.Base(d.Path)
-			ids = append(ids, id)
+		path := d.Path
+		if path == "" {
+			path = canon(d.draft)
+		}
+		if suffix, ok := documentSuffix(source, path); ok && original.Mode()&os.ModeSymlink == 0 {
+			moves[id] = targetPath + suffix
+		} else if under(targetPath, path) {
+			return nil, errors.New(locales.FileAlreadyOpen())
 		}
 	}
-	return ids
+	if err := os.Rename(path, next); err != nil {
+		return nil, err
+	}
+	var ids []int
+	for id, dest := range moves {
+		d := s.docs[id]
+		if d.Path == "" {
+			d.draft = dest
+		} else {
+			d.Path, d.Name = dest, filepath.Base(dest)
+		}
+		ids = append(ids, id)
+	}
+	return ids, nil
 }
 
 // writeFile replaces a file's content in one step: a crash or a full disk
@@ -514,9 +635,9 @@ func writeFile(path, text string) error {
 	if info, err := os.Stat(path); err == nil {
 		mode = info.Mode().Perm()
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*.tmp")
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".rockshin-*.tmp")
 	if err != nil {
-		return os.WriteFile(path, []byte(text), mode) // a folder we can't create files in
+		return err
 	}
 	_, err = tmp.WriteString(text)
 	if err == nil {

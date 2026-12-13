@@ -3,17 +3,18 @@ import { loadCodeLanguage } from './code-language';
 import pageCss from './export.css?inline';
 import proseCss from './prose.css?inline';
 import { loadKatex, loadMarkdown, renderMermaid } from './render';
+import { decodeLink, headingIDs, slug } from './util';
 
 /**
  * Lays the document out for print in #print, which the print style sheet
  * shows in place of the app, and resolves once its images have loaded.
  */
-export async function preparePrint(text: string) {
-  document.getElementById('print')?.remove();
+export async function preparePrint(text: string, dir?: string) {
   const el = Object.assign(document.createElement('article'), { id: 'print', className: 'prose' });
-  const frag = (await loadMarkdown()).renderBlock(text);
+  const frag = (await loadMarkdown()).renderBlock(text, dir);
   await renderDocument(frag);
   el.append(frag);
+  document.getElementById('print')?.remove();
   document.body.append(el);
   const fonts = el.querySelector('.katex')
     ? [...document.fonts].filter((f) => f.family.includes('KaTeX')).map((f) => f.load().catch(() => {}))
@@ -42,20 +43,30 @@ async function waitForImages(el: HTMLElement) {
 
 const escape = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
-/**
- * Makes a document a web page in one file: its styles and local images
- * are in it. Math, if it has any, takes KaTeX's style sheet from the web.
- */
-export async function buildHTML(text: string, title: string): Promise<string> {
+// Only formula exports need the font files. Reuse the same local WOFF2
+// assets as the editor, so no second set is bundled with the application.
+async function mathStyles() {
+  const [{ default: css }, { default: license }] = await Promise.all([
+    import('katex/dist/katex.min.css?inline'), import('katex/LICENSE?raw'),
+  ]);
+  const urls = /url\((['"]?)([^'")]+)\1\)/g;
+  const fonts = [...css.matchAll(urls)];
+  const data = await Promise.all(fonts.map(([, , src]) => src.startsWith('data:') ? src : dataURL(src)));
+  let i = 0;
+  return '/* ' + license + ' */\n' + css.replace(urls, () => 'url("' + data[i++] + '")');
+}
+
+/** Makes a single web page with styles, formula fonts and local images embedded. */
+export async function buildHTML(text: string, title: string, dir?: string): Promise<string> {
   const body = Object.assign(document.createElement('article'), { className: 'prose' });
-  const frag = (await loadMarkdown()).renderBlock(text);
+  const frag = (await loadMarkdown()).renderBlock(text, dir);
   const embedded = new Map<string, Promise<string>>();
   const [, diagrams] = await Promise.all([embedImages(frag, embedded), renderDocument(frag)]);
   body.append(frag);
   // Diagrams can add image elements of their own.
   await Promise.all(diagrams.map((diagram) => embedImages(diagram, embedded)));
-  const math = body.querySelector('.katex') ? '<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css">\n' : '';
-  return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${escape(title)}</title>\n${math}<style>${pageCss}${proseCss}</style>\n</head>\n<body>\n${body.outerHTML}\n</body>\n</html>\n`;
+  const math = body.querySelector('.katex') ? await mathStyles() : '';
+  return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n<meta name="viewport" content="width=device-width, initial-scale=1">\n<title>${escape(title)}</title>\n<style>${math}${pageCss}${proseCss}</style>\n</head>\n<body>\n${body.outerHTML}\n</body>\n</html>\n`;
 }
 
 async function embedImages(root: ParentNode, embedded: Map<string, Promise<string>>) {
@@ -64,14 +75,16 @@ async function embedImages(root: ParentNode, embedded: Map<string, Promise<strin
     if (!src.startsWith('img://')) return;
     try {
       let data = embedded.get(src);
-      if (!data) embedded.set(src, data = imageDataURL(src));
+      if (!data) embedded.set(src, data = dataURL(src));
       img.src = await data;
     } catch { /* an image that can't be read stays a link to its file */ }
   }));
 }
 
-async function imageDataURL(src: string) {
-  const blob = await (await fetch(src)).blob();
+async function dataURL(src: string) {
+  const response = await fetch(src);
+  if (!response.ok) throw Error(response.statusText);
+  const blob = await response.blob();
   return new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result as string);
@@ -96,31 +109,49 @@ async function highlight(code: Element, lang: string) {
   code.replaceChildren(rendered);
 }
 
-/** Renders a whole document for print: highlighted code, diagrams, math and task lists. */
+/** Renders a whole document for print: highlighted code, diagrams, math and the table of contents. */
 async function renderDocument(frag: DocumentFragment) {
   const math = frag.querySelector('.math-inline, .math-block') && loadKatex();
-  for (const li of frag.querySelectorAll('li')) {
-    const node = li.firstChild?.nodeName === 'P' ? li.firstChild.firstChild : li.firstChild;
-    const m = node instanceof Text ? /^\[([ xX])\]\s/.exec(node.data) : null;
-    if (!m) continue;
-    (node as Text).data = (node as Text).data.slice(m[0].length);
-    const box = document.createElement('span');
-    box.className = m[1] === ' ' ? 'box' : 'box checked';
-    node!.before(box);
-    li.classList.add('task');
-  }
   // `[toc]` on a line of its own becomes the list of the headings, linked to them.
-  const tocs = [...frag.querySelectorAll('p')].filter((p) => p.textContent?.trim().toLowerCase() === '[toc]');
+  const tocs = frag.querySelectorAll('p.toc-marker');
+  const hs = frag.querySelectorAll('h1, h2, h3, h4, h5, h6');
+  // Use the same prefix as toFragment's internal links, even without a TOC.
+  const headingID = headingIDs(Array.from(frag.querySelectorAll('[id]'), (el) => el.id));
+  // When KaTeX was already loaded, textContent includes the visual and
+  // accessibility copies as well as the original TeX.
+  function headingLabel(h: Element) {
+    if (!h.querySelector('img, .math-inline .katex')) return h.textContent ?? '';
+    const copy = h.cloneNode(true) as Element;
+    for (const img of copy.querySelectorAll('img')) img.replaceWith(img.alt);
+    for (const math of copy.querySelectorAll('.math-inline')) {
+      const tex = math.querySelector('annotation');
+      if (tex) math.textContent = tex.textContent;
+    }
+    return copy.textContent ?? '';
+  }
+  let top = 6;
+  for (const h of hs) {
+    top = Math.min(top, Number(h.tagName[1]));
+    const label = headingLabel(h);
+    if (!h.id && label) h.id = headingID(label);
+  }
+  // Preserve exact HTML IDs and resolve Markdown-style fragments with the
+  // same normalization as in the editor.
+  for (const link of frag.querySelectorAll('a[href^="#user-content-"]')) {
+    const id = decodeLink(link.getAttribute('href')!.slice(1));
+    if (frag.getElementById(id)) continue;
+    const target = 'user-content-' + (slug(id.slice('user-content-'.length)) || 'heading');
+    if (frag.getElementById(target)) link.setAttribute('href', '#' + target);
+  }
   if (tocs.length) {
-    const hs = [...frag.querySelectorAll('h1, h2, h3, h4, h5, h6')], top = Math.min(...hs.map((h) => Number(h.tagName[1])));
-    hs.forEach((h, i) => { h.id = `toc-${i}`; });
     for (const p of tocs) {
       const nav = Object.assign(document.createElement('nav'), { className: 'toc' });
-      nav.append(...hs.map((h, i) => {
-        const a = Object.assign(document.createElement('a'), { textContent: h.textContent, href: `#toc-${i}` });
+      for (const h of hs) {
+        if (!h.id) continue;
+        const a = Object.assign(document.createElement('a'), { textContent: headingLabel(h), href: `#${h.id}` });
         a.style.paddingLeft = `${(Number(h.tagName[1]) - top) * 1.4}em`;
-        return a;
-      }));
+        nav.append(a);
+      }
       p.replaceWith(nav);
     }
   }
@@ -129,7 +160,7 @@ async function renderDocument(frag: DocumentFragment) {
   const codeBlocks = Array.from(frag.querySelectorAll('pre > code'), async (code) => {
     const lang = /language-(\S+)/.exec(code.className)?.[1] ?? '';
     try {
-      if (lang !== 'mermaid') {
+      if (lang.toLowerCase() !== 'mermaid') {
         if (!lang) return;
         const key = `${lang}\0${code.textContent ?? ''}`;
         let job = highlighted.get(key);

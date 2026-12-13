@@ -6,10 +6,10 @@ A free, open-source desktop Markdown editor for writing with live formatting. Yo
 
 ## What it does
 
-- Format Markdown as you type, or switch to source mode.
+- Right-click to apply formatting, see Markdown examples, or edit the document source. Right-click an image, table, or diagram to edit its source in place. Shift-right-click opens the system menu.
 - Work with multiple documents using tabs, a folder tree, an outline, and find and replace.
 - Preview Mermaid diagrams, tables, math, footnotes, and local images. Embed a table of contents with `[toc]`.
-- Export PDF or a single HTML file. HTML with math references the KaTeX stylesheet online.
+- Export PDF or a single HTML file. HTML exports embed the styles and fonts needed to display math offline.
 - Restore untitled drafts after closing the app. Automatic saving is enabled by default for named files.
 
 The interface follows the system language by default. In **Settings → Language**, you can choose English or Simplified Chinese. The app does not require an account or upload documents. Update checks connect to GitHub, and remote images and links use their own destinations.

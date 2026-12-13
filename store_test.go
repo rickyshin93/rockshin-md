@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rickyshin93/rockshin-md/locales"
@@ -89,7 +90,7 @@ func TestStoreRestoresBackgroundFileOnDemand(t *testing.T) {
 	if text, err := s.Text(doc.ID); err != nil || text != "after\r\n" {
 		t.Fatalf("loaded %q, %v", text, err)
 	}
-	s.Set(doc.ID, "our edit\r\n")
+	s.Set(doc.ID, "our edit\r\n", doc.Revision)
 	write(t, path, "external edit\r\n")
 	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) || read(t, path) != "external edit\r\n" {
 		t.Fatalf("save overwrote a newer file: %v", err)
@@ -152,13 +153,13 @@ func TestStoreOpenSave(t *testing.T) {
 	if again, _ := s.Open(path); again.ID != doc.ID {
 		t.Fatal("the same file opened twice")
 	}
-	if doc, _ = s.Set(doc.ID, "two"); !doc.Edited {
+	if doc, _ = s.Set(doc.ID, "two", doc.Revision); !doc.Edited {
 		t.Fatal("not edited after a change")
 	}
-	if doc, _ = s.Set(doc.ID, "one"); doc.Edited {
+	if doc, _ = s.Set(doc.ID, "one", doc.Revision); doc.Edited {
 		t.Fatal("edited after changing back to the file's text")
 	}
-	s.Set(doc.ID, "two")
+	s.Set(doc.ID, "two", doc.Revision)
 	if doc, err = s.Save(doc.ID, false); err != nil || doc.Edited || read(t, path) != "two" {
 		t.Fatalf("save: %+v %v %q", doc, err, read(t, path))
 	}
@@ -191,7 +192,7 @@ func TestStoreOtherAppChangesFile(t *testing.T) {
 	}
 
 	// Edited: neither text is dropped without the user saying which.
-	s.Set(doc.ID, "mine")
+	s.Set(doc.ID, "mine", doc.Revision)
 	write(t, path, "theirs again")
 	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) || err.Error() != locales.ConflictMessage() || read(t, path) != "theirs again" {
 		t.Fatalf("save over another app's change: %v, file %q", err, read(t, path))
@@ -204,10 +205,11 @@ func TestStoreOtherAppChangesFile(t *testing.T) {
 	}
 
 	// Or the file's text is taken.
-	s.Set(doc.ID, "mine 2")
+	s.Set(doc.ID, "mine 2", doc.Revision)
 	write(t, path, "theirs 3")
 	s.Check(doc.ID)
-	if doc, err := s.Revert(doc.ID); err != nil || doc.Conflict || doc.Edited {
+	doc, err := s.Revert(doc.ID)
+	if err != nil || doc.Conflict || doc.Edited {
 		t.Fatalf("revert: %+v %v", doc, err)
 	}
 	if text, _ := s.Text(doc.ID); text != "theirs 3" {
@@ -217,14 +219,14 @@ func TestStoreOtherAppChangesFile(t *testing.T) {
 	// A file only touched is not a change.
 	stamp := time.Now().Add(time.Hour)
 	os.Chtimes(path, stamp, stamp)
-	s.Set(doc.ID, "mine 3")
+	s.Set(doc.ID, "mine 3", doc.Revision)
 	if _, err := s.Save(doc.ID, false); err != nil {
 		t.Fatalf("save after touch: %v", err)
 	}
 
 	// A deleted file is not written again behind the user's back.
 	os.Remove(path)
-	s.Set(doc.ID, "mine 4")
+	s.Set(doc.ID, "mine 4", doc.Revision)
 	if _, err := s.Save(doc.ID, false); !errors.Is(err, errConflict) {
 		t.Fatalf("save of a deleted file: %v", err)
 	}
@@ -240,7 +242,7 @@ func TestStoreUntitled(t *testing.T) {
 	if a.Name != "未命名" || b.Name != "未命名 2" || a.Edited {
 		t.Fatalf("names %q %q", a.Name, b.Name)
 	}
-	s.Set(a.ID, "draft text")
+	s.Set(a.ID, "draft text", a.Revision)
 	if _, err := s.Save(a.ID, false); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +271,7 @@ func TestStoreUntitled(t *testing.T) {
 	// A closed untitled document takes its draft with it.
 	s.Close(a.ID, false)
 	c := s.New()
-	s.Set(c.ID, "x")
+	s.Set(c.ID, "x", c.Revision)
 	s.Save(c.ID, false)
 	tab, _ = s.sessionTab(c.ID)
 	s.Close(c.ID, false)
@@ -304,7 +306,7 @@ func TestStoreRestoresBackgroundDraftOnDemand(t *testing.T) {
 	if text, err := s.Text(doc.ID); err != nil || text != original {
 		t.Fatalf("opened draft: %q, %v", text, err)
 	}
-	if _, err := s.Set(doc.ID, original+"Edited\r\n"); err != nil {
+	if _, err := s.Set(doc.ID, original+"Edited\r\n", doc.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Save(doc.ID, false); err != nil || read(t, path) != original+"Edited\r\n" {
@@ -323,7 +325,7 @@ func TestStoreRestoresBackgroundDraftOnDemand(t *testing.T) {
 func TestStoreDoesNotRewriteUnchangedDraft(t *testing.T) {
 	s := newStore(t.TempDir())
 	doc := s.New()
-	if _, err := s.Set(doc.ID, "draft text\r\n"); err != nil {
+	if _, err := s.Set(doc.ID, "draft text\r\n", doc.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Save(doc.ID, false); err != nil {
@@ -346,7 +348,7 @@ func TestStoreDoesNotRewriteUnchangedDraft(t *testing.T) {
 	if _, err := s.Save(doc.ID, false); err != nil || read(t, doc.draft) != "draft text\r\n" {
 		t.Fatalf("deleted draft not restored: %v", err)
 	}
-	if _, err := s.Set(doc.ID, "newer text\r\n"); err != nil {
+	if _, err := s.Set(doc.ID, "newer text\r\n", doc.Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Save(doc.ID, false); err != nil || read(t, doc.draft) != "newer text\r\n" {
@@ -409,9 +411,8 @@ func TestStoreFollowsRename(t *testing.T) {
 	if ids := s.Under(filepath.Join(dir, "notes")); len(ids) != 1 || ids[0] != a.ID {
 		t.Fatalf("under: %v", ids)
 	}
-	os.Rename(filepath.Join(dir, "notes"), filepath.Join(dir, "docs"))
-	if ids := s.Moved(filepath.Join(dir, "notes"), filepath.Join(dir, "docs")); len(ids) != 1 {
-		t.Fatalf("moved: %v", ids)
+	if ids, err := s.Rename(filepath.Join(dir, "notes"), filepath.Join(dir, "docs")); err != nil || len(ids) != 1 {
+		t.Fatalf("rename: %v, %v", ids, err)
 	}
 	if doc, _ := s.Get(a.ID); doc.Path != canon(filepath.Join(dir, "docs", "a.md")) {
 		t.Fatalf("path %q", doc.Path)
@@ -419,7 +420,7 @@ func TestStoreFollowsRename(t *testing.T) {
 	if doc, _ := s.Get(b.ID); doc.Path != canon(filepath.Join(dir, "notes-2.md")) {
 		t.Fatalf("a file that only starts alike moved: %q", doc.Path)
 	}
-	s.Set(a.ID, "three")
+	s.Set(a.ID, "three", a.Revision)
 	if _, err := s.Save(a.ID, false); err != nil || read(t, filepath.Join(dir, "docs", "a.md")) != "three" {
 		t.Fatalf("save after rename: %v", err)
 	}
@@ -434,12 +435,442 @@ func TestStoreSaveAsKnowsTheFileAgain(t *testing.T) {
 	}
 	s := newStore(t.TempDir())
 	doc := s.New()
-	s.Set(doc.ID, "text")
+	s.Set(doc.ID, "text", doc.Revision)
 	saved, err := s.SaveAs(doc.ID, filepath.Join(link, "a.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if again, _ := s.Open(filepath.Join(real, "a.md")); again.ID != saved.ID {
 		t.Fatalf("the file saved as %q opened in a second tab as %q", saved.Path, again.Path)
+	}
+}
+
+func TestStoreSaveChecksBytesEvenWithMatchingMetadata(t *testing.T) {
+	for _, saveAs := range []bool{false, true} {
+		t.Run(map[bool]string{false: "save", true: "save-as-same-file"}[saveAs], func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "note.md")
+			write(t, path, "one")
+			s := newStore(dir)
+			doc, err := s.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Set(doc.ID, "my version", doc.Revision)
+			write(t, path, "two")
+			if err := os.Chtimes(path, doc.disk.ModTime(), doc.disk.ModTime()); err != nil {
+				t.Fatal(err)
+			}
+			if saveAs {
+				doc, err = s.SaveAs(doc.ID, path)
+			} else {
+				doc, err = s.Save(doc.ID, false)
+			}
+			if !errors.Is(err, errConflict) || !doc.Conflict || doc.text != "my version" || read(t, path) != "two" {
+				t.Fatalf("conflict=%v err=%v local=%q disk=%q", doc.Conflict, err, doc.text, read(t, path))
+			}
+		})
+	}
+}
+
+func TestStoreSaveAsUsesAbsolutePath(t *testing.T) {
+	dir := canon(t.TempDir())
+	t.Chdir(dir)
+	s := newStore(dir)
+	doc := s.New()
+	s.Set(doc.ID, "hello", doc.Revision)
+	saved, err := s.SaveAs(doc.ID, "note.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.Open("note.md")
+	if err != nil || again.ID != saved.ID || saved.Path != filepath.Join(dir, "note.md") {
+		t.Fatalf("save as %q, reopened document %d instead of %d: %v", saved.Path, again.ID, saved.ID, err)
+	}
+}
+
+func TestStoreSaveOfLongFilenameStillReplacesAtomically(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, strings.Repeat("a", 245)+".md")
+	write(t, path, "before")
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeFile(path, "after"); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.Stat(path)
+	if err != nil || os.SameFile(before, after) || read(t, path) != "after" {
+		t.Fatalf("long filename caused in-place truncation: %v", err)
+	}
+}
+
+func TestDelayedEditCannotOverwriteReload(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "shared.md")
+	write(t, path, "old")
+	s := newStore(dir)
+	before, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, path, "external")
+	after, reloaded := s.Check(before.ID)
+	if !reloaded {
+		t.Fatal("expected a reload before the pending edit reached Go")
+	}
+	s.Set(before.ID, "old + delayed keystroke", before.Revision)
+	if _, err := s.Save(before.ID, false); !errors.Is(err, errConflict) || read(t, path) != "external" {
+		t.Fatalf("delayed edit overwrote the disk version after reload: %v", err)
+	}
+	reverted, err := s.Revert(after.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Set(reverted.ID, "fresh edit", reverted.Revision)
+	if _, err := s.Save(after.ID, false); err != nil || read(t, path) != "fresh edit" {
+		t.Fatalf("normal edit failed after using the disk version: %v", err)
+	}
+}
+
+func TestStoreRecognizesCaseAliasesOnlyOnCaseInsensitiveVolumes(t *testing.T) {
+	dir := t.TempDir()
+	path, alias := filepath.Join(dir, "Note.md"), filepath.Join(dir, "note.md")
+	write(t, path, "saved")
+	_, err := os.Stat(alias)
+	same := err == nil
+	if errors.Is(err, os.ErrNotExist) {
+		write(t, alias, "different file")
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	s := newStore(dir)
+	doc, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.Open(alias)
+	if err != nil || (doc.ID == second.ID) != same {
+		t.Errorf("shared file=%v, open IDs=%d and %d, err=%v", same, doc.ID, second.ID, err)
+	}
+	if second.ID != doc.ID {
+		s.Close(second.ID, false)
+	}
+	draft := s.New()
+	s.Set(draft.ID, "draft", draft.Revision)
+	_, err = s.SaveAs(draft.ID, alias)
+	if same && (err == nil || read(t, path) != "saved") {
+		t.Fatal("Save As replaced a file already open under a case alias")
+	}
+	if !same && err != nil {
+		t.Fatalf("distinct names were treated as aliases: %v", err)
+	}
+}
+
+func TestStoreUnderVolumeRoot(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a.md")
+	write(t, file, "note")
+	s := newStore(dir)
+	doc, err := s.Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.VolumeName(doc.Path) + string(filepath.Separator)
+	if ids := s.Under(root); len(ids) != 1 || ids[0] != doc.ID {
+		t.Fatalf("root %q does not include %q", root, doc.Path)
+	}
+}
+
+func TestStoreConvergedEdits(t *testing.T) {
+	for _, step := range []string{"focus", "save", "restored"} {
+		t.Run(step, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "note.md")
+			write(t, path, "original")
+			s := newStore(dir)
+			doc, err := s.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step == "restored" {
+				if err := os.Rename(path, path+".old"); err != nil {
+					t.Fatal(err)
+				}
+				if d, _ := s.Check(doc.ID); !d.Conflict {
+					t.Fatal("deletion not detected")
+				}
+				if err := os.Rename(path+".old", path); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				s.Set(doc.ID, "same edit", doc.Revision)
+				write(t, path, "same edit")
+			}
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if step == "save" {
+				doc, err = s.Save(doc.ID, false)
+			} else {
+				var reloaded bool
+				doc, reloaded = s.Check(doc.ID)
+				if reloaded {
+					t.Fatal("identical text should retain the editor state")
+				}
+			}
+			if err != nil || doc.Conflict || doc.Edited || doc.text != read(t, path) {
+				t.Fatalf("identical versions still in conflict: edited=%v conflict=%v err=%v", doc.Edited, doc.Conflict, err)
+			}
+			if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) {
+				t.Fatal("unchanged file was rewritten")
+			}
+			s.Set(doc.ID, "next change", doc.Revision)
+			if _, err := s.Save(doc.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestStoreDistinctDraftsWithSameClockTick(t *testing.T) {
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		s := newStore(dir)
+		first, second := s.New(), s.New()
+		for _, doc := range []Doc{first, second} {
+			s.Set(doc.ID, doc.Name, doc.Revision)
+			if _, err := s.Save(doc.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if read(t, first.draft) != first.Name || read(t, second.draft) != second.Name {
+			t.Fatal("one draft replaced another on the same clock tick")
+		}
+	})
+}
+
+func TestSaveAsOwnDraftKeepsFile(t *testing.T) {
+	s := newStore(t.TempDir())
+	d := s.New()
+	s.Set(d.ID, "lasting", d.Revision)
+	if _, err := s.Save(d.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.SaveAs(d.ID, d.draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close(d.ID, false)
+	if read(t, saved.Path) != "lasting" {
+		t.Fatal("Save As removed its own output")
+	}
+}
+
+func TestOtherDocumentCannotClaimAnOpenDraft(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(dir)
+	original := s.New()
+	s.Set(original.ID, "original", original.Revision)
+	if _, err := s.Save(original.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	s.Set(original.ID, "newer", original.Revision)
+	other := s.New()
+	s.Set(other.ID, "unrelated", other.Revision)
+	if _, err := s.SaveAs(other.ID, original.draft); err == nil || read(t, original.draft) != "original" {
+		t.Error("another Save As took over the draft file")
+	}
+	doc, err := s.Open(original.draft)
+	if err != nil || doc.ID != original.ID || doc.text != "newer" {
+		t.Error("opening a draft path lost the latest in-memory text")
+	}
+}
+
+func TestConflictSurvivesUndoWhenDiskCopyIsGone(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.md")
+	write(t, path, "only copy")
+	s := newStore(dir)
+	d, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".moved"); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.Check(d.ID); !after.Conflict {
+		t.Fatal("missing conflict")
+	}
+	s.Set(d.ID, "edit", d.Revision)
+	s.Set(d.ID, d.text, d.Revision)
+	after, err := s.Save(d.ID, false)
+	if !errors.Is(err, errConflict) || !after.Conflict || !after.Edited {
+		t.Fatalf("undo left no disk copy and no close prompt: edited=%v conflict=%v err=%v", after.Edited, after.Conflict, err)
+	}
+	if err := os.Rename(path+".moved", path); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := s.Check(d.ID); after.Conflict || after.Edited {
+		t.Fatal("original file came back but the conflict stayed")
+	}
+}
+
+func TestRenameFollowsCaseAliases(t *testing.T) {
+	dir := t.TempDir()
+	folder := filepath.Join(dir, "Notes")
+	if err := os.Mkdir(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(folder, "A.md"), "original")
+	alias := filepath.Join(dir, "notes", "a.md")
+	if _, err := os.Stat(alias); os.IsNotExist(err) {
+		t.Skip("case-sensitive filesystem")
+	}
+	s := newStore(dir)
+	d, err := s.Open(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ids := s.Under(folder); len(ids) != 1 || ids[0] != d.ID {
+		t.Errorf("folder operation missed the open document: %v", ids)
+	}
+	moved := filepath.Join(dir, "Moved")
+	if ids, err := s.Rename(folder, moved); err != nil || len(ids) != 1 {
+		t.Fatalf("folder rename missed tab: %v, %v", ids, err)
+	}
+	next := filepath.Join(moved, "B.md")
+	if ids, err := s.Rename(filepath.Join(moved, "A.md"), next); err != nil || len(ids) != 1 {
+		t.Fatalf("file rename missed tab: %v, %v", ids, err)
+	}
+	s.Set(d.ID, "edited", d.Revision)
+	if after, err := s.Save(d.ID, false); err != nil || after.Path != canon(next) || read(t, next) != "edited" {
+		t.Fatalf("save after rename: %q, %v", after.Path, err)
+	}
+}
+
+func TestRenameCannotTakeAnOpenDraft(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(dir)
+	d := s.New()
+	s.Set(d.ID, "draft", d.Revision)
+	other := filepath.Join(dir, "other.md")
+	write(t, other, "other")
+	if _, err := s.Rename(other, d.draft); err == nil {
+		t.Fatal("next draft save would overwrite renamed document")
+	}
+}
+
+func TestStoreRejectsNonRegularDocuments(t *testing.T) {
+	s := newStore(t.TempDir())
+	if _, err := s.Open(os.DevNull); err == nil {
+		t.Fatal("opened a device as an editable document")
+	}
+}
+
+func TestCleanCloseNoticesMissingOrReplacedFile(t *testing.T) {
+	for _, replacement := range []string{"missing", "directory"} {
+		t.Run(replacement, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "note.md")
+			write(t, path, "only copy")
+			s := newStore(dir)
+			d, err := s.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path, path+".away"); err != nil {
+				t.Fatal(err)
+			}
+			if replacement == "directory" {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// No intervening focus event. Closing a clean tab also uses Save.
+			got, err := s.Save(d.ID, false)
+			if !errors.Is(err, errConflict) || !got.Edited || !got.Conflict || got.text != d.text {
+				t.Fatalf("close would forget the only copy: edited=%v conflict=%v err=%v", got.Edited, got.Conflict, err)
+			}
+		})
+	}
+}
+
+func TestFocusNoticesAtomicReplacementWithSameMetadata(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "note.md")
+	write(t, path, "old")
+	s := newStore(dir)
+	d, err := s.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"new", "two"} {
+		write(t, path+".new", text)
+		if err := os.Chtimes(path+".new", d.disk.ModTime(), d.disk.ModTime()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(path+".new", path); err != nil {
+			t.Fatal(err)
+		}
+		got, reloaded := s.Check(d.ID)
+		if !reloaded || got.text != text {
+			t.Fatalf("stale after atomic replacement: %q, reloaded=%v", got.text, reloaded)
+		}
+	}
+}
+
+func TestOriginalReturningDoesNotBlockPendingEdits(t *testing.T) {
+	for _, action := range []string{"save", "focus"} {
+		t.Run(action, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "note.md")
+			write(t, path, "base")
+			s := newStore(dir)
+			d, err := s.Open(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.Set(d.ID, "local", d.Revision)
+			write(t, path, "different")
+			if got, _ := s.Check(d.ID); !got.Conflict {
+				t.Fatal("missing conflict")
+			}
+			write(t, path, "base")
+			if action == "focus" {
+				got, reloaded := s.Check(d.ID)
+				if reloaded || !got.Edited || got.Conflict || got.text != "local" {
+					t.Fatalf("external change was undone but local edit stayed blocked: conflict=%v", got.Conflict)
+				}
+			}
+			if got, err := s.Save(d.ID, false); err != nil || got.Conflict || read(t, path) != "local" {
+				t.Fatalf("conflict stuck after original bytes returned: %v", err)
+			}
+		})
+	}
+}
+
+func TestRenamingDraftDirectoryKeepsDeferredContent(t *testing.T) {
+	dir := t.TempDir()
+	oldDir := filepath.Join(dir, "drafts")
+	if err := os.Mkdir(oldDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(oldDir, "copy.md")
+	write(t, path, "unsaved")
+	s := newStore(oldDir)
+	d := s.restore(path, "draft", true)
+	dest := filepath.Join(dir, "my-drafts")
+	ids, err := s.Rename(oldDir, dest)
+	if err != nil || len(ids) != 1 || ids[0] != d.ID {
+		t.Fatalf("move lost the draft: %v, %v", ids, err)
+	}
+	if text, err := s.Text(d.ID); err != nil || text != "unsaved" {
+		t.Fatalf("draft after rename: %q, %v", text, err)
+	}
+	if tab, ok := s.sessionTab(d.ID); !ok || tab.Draft != canon(filepath.Join(dest, "copy.md")) {
+		t.Fatalf("stale session path: %v", tab)
 	}
 }

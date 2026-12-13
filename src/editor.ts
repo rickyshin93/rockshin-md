@@ -2,7 +2,7 @@ import { messages as t } from './locales';
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { forceParsing, syntaxHighlighting, syntaxTree } from '@codemirror/language';
-import { Compartment, EditorSelection, EditorState, Text } from '@codemirror/state';
+import { type ChangeDesc, Compartment, EditorSelection, EditorState, Text } from '@codemirror/state';
 import { type Command, Decoration, type DecorationSet, dropCursor, EditorView, keymap, placeholder, ViewPlugin, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import { classHighlighter, tagHighlighter, tags } from '@lezer/highlight';
@@ -12,28 +12,22 @@ import { findKeymap, findSupport, openFind } from './find';
 import { preview } from './preview';
 import { settings } from './settings';
 import { extraSyntax } from './syntax';
+import { formatTable } from './table';
 import { theme } from './theme';
-import { changedText, reuseDocumentHeadings } from './util';
+import { imageTags, imgAttrs, markdownValue, reuseDocumentHeadings } from './util';
+import { documentConfig } from './line-endings';
+export { diskUpdate } from './line-endings';
 
 const live = [blocks, preview], mode = new Compartment();
-const lineEnding = new Compartment();
-const separator = (text: string) => text.includes('\r\n') ? '\r\n' : undefined;
 
-export function updateDiskText(view: EditorView, text: string) {
-  const next = separator(text);
-  const changes = changedText(view.state.doc, Text.of(text.split(next ?? /\r\n?|\n/)));
-  const config = next === view.state.facet(EditorState.lineSeparator) ? undefined
-    : lineEnding.reconfigure(next ? EditorState.lineSeparator.of(next) : []);
-  view.dispatch({ changes, effects: config });
-}
-
+export const isSource = (state: EditorState) => mode.get(state) !== live;
 /** Shows the Markdown source as it is, or back in place. */
 export function toggleSource(view: EditorView) {
-  view.dispatch({ effects: mode.reconfigure(mode.get(view.state) === live ? [] : live) });
+  view.dispatch({ effects: mode.reconfigure(isSource(view.state) ? live : []), scrollIntoView: true });
   syncMode(view);
 }
 /** Styles the editor for the mode of the document it shows, which each document has for itself. */
-export const syncMode = (view: EditorView) => view.dom.classList.toggle('cm-source', mode.get(view.state) !== live);
+export const syncMode = (view: EditorView) => view.dom.classList.toggle('cm-source', isSource(view.state));
 
 /**
  * CodeMirror parses a little past the viewport and stops. The rest is
@@ -85,35 +79,50 @@ const intoBlock = (down: boolean): Command => (view) => {
 
 const wrap = (mark: string): Command => (view) => {
   const { doc } = view.state, n = mark.length;
-  view.dispatch(view.state.changeByRange(({ from, to }) =>
-    doc.sliceString(from - n, from) === mark && doc.sliceString(to, to + n) === mark
+  view.dispatch(view.state.changeByRange(({ from, to }) => {
+    const wrapped = (s: string) => doc.sliceString(from - s.length, from) === s && doc.sliceString(to, to + s.length) === s;
+    const boldOnly = mark === '*' && wrapped('**') && !wrapped('***');
+    return !boldOnly && wrapped(mark)
       ? { changes: [{ from: from - n, to: from }, { from: to, to: to + n }], range: EditorSelection.range(from - n, to - n) }
-      : { changes: [{ from, insert: mark }, { from: to, insert: mark }], range: EditorSelection.range(from + n, to + n) }));
+      : { changes: [{ from, insert: mark }, { from: to, insert: mark }], range: EditorSelection.range(from + n, to + n) };
+  }));
   return true;
 };
 
+// A caret at the start of the line or inside its old marker belongs after the new one.
+function setPrefixes(view: EditorView, changes: { from: number; to: number; insert: string }[]) {
+  const { empty, head } = view.state.selection.main, first = changes[0];
+  const selection = empty && head <= first.to ? { anchor: first.from + first.insert.length } : undefined;
+  view.dispatch({ changes, selection });
+}
+
 // Makes the cursor's line a heading of a level, or plain text again: level 0, or the level it has.
 const heading = (level: number): Command => (view) => {
-  const line = view.state.doc.lineAt(view.state.selection.main.head);
-  const old = /^#{1,6}[ \t]+|^/.exec(line.text)![0], prefix = !level || old.trim().length === level ? '' : '#'.repeat(level) + ' ';
-  view.dispatch({ changes: { from: line.from, to: line.from + old.length, insert: prefix } });
+  const { head, anchor } = view.state.selection.main;
+  const line = view.state.doc.lineAt(head > anchor ? head - 1 : head);
+  const indent = /^ {1,3}(?! )/.exec(line.text)?.[0].length ?? 0, from = line.from + indent;
+  const old = /^#{1,6}(?:[ \t]+|$)/.exec(line.text.slice(indent))?.[0] ?? '';
+  const prefix = !level || old.trim().length === level ? '' : '#'.repeat(level) + ' ';
+  setPrefixes(view, [{ from, to: from + old.length, insert: prefix }]);
   return true;
 };
 
 // Gives the selected lines a quote or list marker in place of the one they have, or takes it away if they all have it.
 const marker = /^(\s*)(> ?|[-*+] \[[ xX]\] |[-*+] |\d+[.)] )?/;
-const mark = (kind: RegExp, make: (i: number) => string): Command => (view) => {
+const mark = (kind: RegExp, make: (i: number, old: string) => string): Command => (view) => {
   const { doc, selection } = view.state, lines = [];
-  for (let pos = selection.main.from; pos <= selection.main.to;) {
+  const { from, to } = selection.main;
+  for (let pos = from; pos === from || pos < to;) {
     const line = doc.lineAt(pos);
     lines.push(line);
     pos = line.to + 1;
   }
   const all = lines.every((l) => kind.test(l.text));
-  view.dispatch({ changes: lines.map((l, i) => {
+  setPrefixes(view, lines.map((l, i) => {
     const m = marker.exec(l.text)!, from = l.from + m[1].length;
-    return { from, to: from + (m[2]?.length ?? 0), insert: all ? '' : make(i) };
-  }) });
+    const old = m[2] ?? '';
+    return { from, to: from + old.length, insert: all ? '' : make(i, old) };
+  }));
   return true;
 };
 
@@ -123,7 +132,7 @@ const block = (text: string, caret = text.length): Command => (view) => {
   const filled = (n: number) => n >= 1 && n <= doc.lines && !!doc.line(n).text.trim();
   const before = empty ? (filled(line.number - 1) ? '\n' : '') : '\n\n', from = empty ? line.from : line.to;
   view.dispatch({
-    changes: { from, to: line.to, insert: before + text + (filled(line.number + 1) ? '\n' : '') },
+    changes: { from, to: line.to, insert: Text.of((before + text + (filled(line.number + 1) ? '\n' : '')).split('\n')) },
     selection: { anchor: from + before.length + caret }, scrollIntoView: true,
   });
   return true;
@@ -143,10 +152,10 @@ export const commands: Record<string, Command> = {
   quote: mark(/^\s*> ?/, () => '> '),
   ul: mark(/^\s*[-*+] (?!\[[ xX]\] )/, () => '- '),
   ol: mark(/^\s*\d+[.)] /, (i) => `${i + 1}. `),
-  task: mark(/^\s*[-*+] \[[ xX]\] /, () => '- [ ] '),
+  task: mark(/^\s*[-*+] \[[ xX]\] /, (_, old) => old.includes('[') ? old : '- [ ] '),
   // The cursor ends below the table, which is then shown as one, ready to be filled in.
-  table: (view: EditorView) => block(`| ${t.columnTitle(1)} | ${t.columnTitle(2)} |\n| --- | --- |\n|  |  |\n`)(view),
-  codeblock: block('```\n\n```', 3),
+  table: (view) => block(formatTable({ align: ['', ''], rows: [[t.columnTitle(1), t.columnTitle(2)], ['', '']] }) + '\n')(view),
+  codeblock: block('```\n\n```', 4),
   mathblock: block('$$\n\n$$', 3),
   hr: block('---\n'),
   toc: block('[toc]\n'),
@@ -202,15 +211,41 @@ const editorMessages = () => [
 ];
 
 /** Returns the target of the link at a position, if there is one. */
-function linkAt(state: EditorState, pos: number): string | undefined {
+export function linkAt(state: EditorState, pos: number): SyntaxNode | undefined {
   for (let n: SyntaxNode | null = syntaxTree(state).resolveInner(pos, -1); n; n = n.parent) {
     const url = n.name === 'URL' ? n : n.name === 'Link' || n.name === 'Autolink' ? n.getChild('URL') : null;
-    if (url) return state.sliceDoc(url.from, url.to);
+    if (url) return url;
+  }
+}
+
+/** A preview replaces its source or sits immediately after it while editing. */
+export function imageAt(state: EditorState, pos: number) {
+  const { doc } = state, tree = syntaxTree(state);
+  for (const side of [1, -1] as const) {
+    for (let n: SyntaxNode | null = tree.resolveInner(pos, side); n; n = n.parent) {
+      const { from, to } = n;
+      if (n.name === 'Image') {
+        const url = n.getChild('URL'), [left, right] = n.getChildren('LinkMark');
+        if (!url || !right) return;
+        const src = markdownValue(doc.sliceString(url.from, url.to).replace(/^<|>$/g, ''));
+        const title = n.getChild('LinkTitle');
+        return { from, to, src, alt: markdownValue(doc.sliceString(left.to, right.from)), width: '',
+          title: title ? markdownValue(doc.sliceString(title.from + 1, title.to - 1)) : undefined };
+      }
+      if (n.name === 'HTMLTag' && /^<img\b/i.test(doc.sliceString(from, to))) {
+        const tag = doc.sliceString(from, to);
+        return { from, to, tag, ...imgAttrs(tag) };
+      }
+      if (n.name === 'HTMLBlock') {
+        const tag = doc.sliceString(pos, to).matchAll(imageTags).next().value;
+        if (tag?.index === 0) return { from: pos, to: pos + tag[0].length, tag: tag[0], ...imgAttrs(tag[0]) };
+      }
+    }
   }
 }
 
 export interface EditorOptions {
-  onChange(): void;
+  onChange(changes: ChangeDesc): void;
   onSelect(): void;
   onImages(files: File[]): void;
   onLink(url: string): void;
@@ -238,6 +273,8 @@ export function prepareEditor(opts: EditorOptions) {
   };
   const extensions = [
       history(), dropCursor(), findSupport, EditorView.lineWrapping,
+      // With an explicit CR or CRLF separator CodeMirror treats a lone LF as part of a line.
+      EditorView.clipboardInputFilter.of((text, state) => state.lineBreak === '\n' ? text : text.replace(/\r\n?|\n/g, state.lineBreak)),
       EditorView.contentAttributes.of(() => ({ spellcheck: String(settings.spellcheck), autocorrect: 'off', autocapitalize: 'off' })),
       focusMode,
       markdown({ base: markdownLanguage, codeLanguages: (info) => editorCodeLanguage(info, watchLanguage), extensions: extraSyntax }),
@@ -259,7 +296,7 @@ export function prepareEditor(opts: EditorOptions) {
         ...defaultKeymap, ...historyKeymap, ...findKeymap, indentWithTab,
       ]),
       EditorView.updateListener.of((u) => {
-        if (u.docChanged) opts.onChange();
+        if (u.docChanged) opts.onChange(u.changes);
         if ((u.selectionSet || u.docChanged) && (!u.startState.selection.main.empty || !u.state.selection.main.empty)) opts.onSelect();
         // Typewriter mode keeps the line being written in the middle of the window.
         if (settings.typewriter && (u.docChanged || u.selectionSet) && u.view.hasFocus) {
@@ -282,18 +319,20 @@ export function prepareEditor(opts: EditorOptions) {
           const pos = view.posAtCoords({ x: e.clientX, y: e.clientY }), url = pos == null ? undefined : linkAt(view.state, pos);
           if (!url) return false;
           e.preventDefault();
-          opts.onLink(url);
+          opts.onLink(markdownValue(view.state.sliceDoc(url.from, url.to)));
           return true;
         },
       }),
   ];
   return (parent: HTMLElement, text: string) => {
     let currentLocale = document.documentElement.lang, labels = editorMessages();
-    const newState = (text: string) => EditorState.create({
-      doc: text,
-      // A file with Windows line ends keeps them.
-      extensions: [lineEnding.of(separator(text) ? EditorState.lineSeparator.of('\r\n') : []), extensions, language.of(labels)],
-    });
+    const newState = (text: string) => {
+      const config = documentConfig(text);
+      return EditorState.create({
+        doc: config.doc,
+        extensions: [config.extensions, extensions, language.of(labels)],
+      });
+    };
     const view = mounted = new EditorView({ parent, state: newState(text) });
     function refreshLocale() {
       const next = document.documentElement.lang;

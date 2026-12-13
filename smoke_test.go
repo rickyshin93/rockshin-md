@@ -112,6 +112,11 @@ const pressed = q('.tab')[1];
 press(pressed);
 await wait('back to the first document', () => app.tabs().active === 'complex.md' && view.state.sliceDoc() === text);
 if (q('.tab')[1] !== pressed) throw Error('the tab pressed was replaced: a drag that starts with this press has nothing to drag');
+await app.Host.openPath(q('.tab')[2].title);
+await wait('reopen the existing file without a jump', () => app.tabs().active === 'other.md' && view.state.sliceDoc() === '# Other\ntyped');
+await app.actions['next-tab']();
+await app.actions['next-tab']();
+await wait('two tab steps', () => app.tabs().active === 'complex.md');
 // Document HTML can't take the place of the app's own elements.
 document.getElementById('editor').append(Object.assign(document.createElement('div'), { id: 'probe-host' }));
 document.getElementById('probe-host').append(await globalThis.__app.toFragment('<p id="toast" name="palette">x</p><a href="#toast">y</a>'));
@@ -128,6 +133,19 @@ await wait('the tab moves', () => [...q('.tab .name')].map(n => n.textContent).j
 const doc = () => view.state.sliceDoc(), select = (a, b = a) => view.dispatch({ selection: { anchor: a, head: b } });
 await app.Host.newTab();
 await wait('a new tab', () => app.tabs().active === '未命名 2');
+// Drive the editor's real event handlers without opening a blocking system menu.
+const secondaryDown = el => el.dispatchEvent(new MouseEvent('mousedown', { button: 2, bubbles: true, cancelable: true }));
+const popup = app.Host.popup;
+try {
+  app.Host.popup = async entries => entries.some(e => e.submenu?.some(s => s.id === 'task')) ? 'task' : '';
+  const line = view.contentDOM.querySelector('.cm-line'), rect = line.getBoundingClientRect();
+  secondaryDown(line);
+  line.dispatchEvent(new MouseEvent('contextmenu', { button: 2, bubbles: true, cancelable: true, clientX: rect.left + 2, clientY: rect.top + 5 }));
+  await wait('right click on an empty line', () => doc() === '- [ ] ' && view.state.selection.main.head === 6);
+} finally {
+  app.Host.popup = popup;
+}
+view.dispatch({ changes: { from: 0, to: view.state.doc.length } });
 view.dispatch({ changes: { from: 0, insert: 'Title\nitem a\nitem b' } });
 select(0); app.actions.h2();
 select(doc().indexOf('Title'), doc().indexOf('Title') + 5); app.actions.bold();
@@ -143,6 +161,9 @@ select(0); app.actions.paragraph();
 if (doc() !== '**Title**\nitem a\nitem b') throw Error('back to plain text: ' + JSON.stringify(doc()));
 select(doc().length); app.actions.table();
 await wait('an inserted table', () => q('.cm-block-table td').length === 2 && doc().endsWith('item b\n\n| 列 1 | 列 2 |\n| --- | --- |\n|  |  |\n'));
+const beforeMenu = doc();
+secondaryDown(q('.cm-table-tools [data-action=addRow]')[0]);
+if (doc() !== beforeMenu) throw Error('right click added a row');
 app.actions.find();
 await wait('find and replace', () => q('.cm-search [name=replace]')[0]?.placeholder === '替换为');
 key(q('.cm-search [name=search]')[0], 'Escape');
@@ -226,8 +247,21 @@ await wait('a resized image', () => [...q('img.cm-img')].some(i => i.style.width
 const html = await app.buildHTML(text, '标题 <1>');
 out.html = { bytes: html.length, title: html.includes('<title>标题 &#60;1&#62;</title>'), images: (html.match(/src="data:image\/png;base64,/g) || []).length, svgs: (html.match(/<svg/g) || []).length, katex: html.includes('class="katex"'), css: html.includes('.prose'), local: html.includes('img://') };
 if (!out.html.title || out.html.images < 4 || out.html.svgs < 4 || !out.html.katex || !out.html.css || out.html.local) throw Error('html export: ' + JSON.stringify(out.html));
+if (html.includes('cdn.jsdelivr.net/npm/katex') || !html.includes('base64,d09GMg') || !html.includes('@font-face')) throw Error('missing offline math fonts');
 const diagramFence = String.fromCharCode(96).repeat(3);
-const diagram = await app.buildHTML(diagramFence + 'mermaid\nflowchart TD\nA["$$x^2$$"]\n' + diagramFence, 'Diagram with math');
+const tick = String.fromCharCode(96);
+const checkHTML = await app.buildHTML('# A\n\n# A\n\n[second](#a-1)\n\n' + tick + '[toc]' + tick + '\n\n[toc]', 'Test');
+const exported = new DOMParser().parseFromString(checkHTML, 'text/html');
+if (exported.querySelector('code')?.textContent !== '[toc]' || exported.querySelectorAll('nav a').length !== 2 ||
+    [...exported.querySelectorAll('a')].some(a => !exported.getElementById(a.getAttribute('href').slice(1)))) throw Error('broken exported anchors or literal TOC');
+const markers = await app.buildHTML('# Use $x$\n\n- [x] done\n\n- [ ] open\n\n- \\[x] literal\n\n\\[toc]', 'Markers');
+const markerDoc = new DOMParser().parseFromString(markers, 'text/html');
+if (!markerDoc.getElementById('user-content-use-x') || markerDoc.querySelectorAll('li.task .box').length !== 2 ||
+    markerDoc.querySelector('nav.toc') || !markerDoc.body.textContent.includes('[x] literal')) throw Error('formula anchor or escaped marker');
+const anchorHTML = await app.buildHTML('[toc]\n\n# Hello World\n\n# !!!\n\n# ###\n\n[title](#Hello%20World) [punct](#!!!) [top](#)', 'Anchors');
+const anchors = new DOMParser().parseFromString(anchorHTML, 'text/html');
+if (anchors.querySelectorAll('nav a').length !== 2 || [...anchors.querySelectorAll('p a')].map(a => a.getAttribute('href')).join() !== '#user-content-hello-world,#user-content-heading,#') throw Error('normalized fragment targets');
+const diagram = await app.buildHTML(diagramFence + 'Mermaid\nflowchart TD\nA["$$x^2$$"]\n' + diagramFence, 'Diagram with math');
 if (!diagram.includes('<svg') || !diagram.includes('<math')) throw Error('Mermaid math did not render');
 const mathFonts = [...document.fonts].filter(f => f.family.includes('KaTeX'));
 if (!mathFonts.length) throw Error('KaTeX font faces are missing');
@@ -238,6 +272,11 @@ if (!document.getElementById('sidebar').hidden) throw Error('the sidebar did not
 
 // The table of contents lists the headings, follows them, and jumps to them.
 const tocSize = () => q('.cm-block-toc a').length;
+await scrollTo('已完成的任务');
+await wait('task checkbox', () => q('.cm-task').length);
+const beforeTaskMenu = doc();
+secondaryDown(q('.cm-task')[0]);
+if (doc() !== beforeTaskMenu) throw Error('right click toggled a task');
 await scrollTo('这是一份');
 await wait('toc', () => tocSize() === 11);
 view.dispatch({ changes: { from: view.state.doc.length, insert: '\n\n## 新标题\n' } });
@@ -539,5 +578,39 @@ throw Error('narrowing the window should reveal the active tab: ' + JSON.stringi
 	}
 	if png, err := smokeWin.CapturePage(); err == nil {
 		os.WriteFile(filepath.Join(smokeDir, "window-tab-overflow.png"), png, 0o644)
+	}
+}
+
+func TestSmokePastedCRLFAndFlush(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "paste-crlf.md")
+	body := strings.Repeat("a", 100001)
+	write(t, path, "begin\r\n"+body)
+	if _, err := smokeWin.Page().Eval(fmt.Sprintf("const path = %q;\n", path) + `
+const wait = async (fn) => {
+  for (let i = 0; i < 200; i++) {
+    if (fn()) return;
+    await new Promise(r => setTimeout(r, 25));
+  }
+  throw Error('timed out opening the CRLF fixture');
+};
+await wait(() => globalThis.__app);
+const app = globalThis.__app, {view} = app;
+await app.Host.openPath(path);
+await wait(() => app.tabs().active === 'paste-crlf.md');
+view.dispatch({selection:{anchor:5}});
+// Exercise the paste handler without changing the system clipboard.
+const paste = new Event('paste', {bubbles:true, cancelable:true});
+Object.defineProperty(paste, 'clipboardData', {value:{files:[], types:['text/plain'], getData:type=>type === 'text/plain' ? '\na\nb\r\nc' : ''}});
+view.contentDOM.dispatchEvent(paste);
+await app.push();
+if (view.state.doc.lines !== 5 || await app.Host.content(app.id()) !== view.state.sliceDoc()) throw Error('pending paste was not synchronized');
+await app.actions.save();
+await app.actions['close-tab']();
+await wait(() => app.tabs().active !== 'paste-crlf.md');
+`); err != nil {
+		t.Fatal(err)
+	}
+	if read(t, path) != "begin\r\na\r\nb\r\nc\r\n"+body {
+		t.Fatal("multiline paste did not preserve CRLF on disk")
 	}
 }

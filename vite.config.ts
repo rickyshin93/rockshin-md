@@ -41,7 +41,7 @@ export default defineConfig({
     name: 'katex-woff2',
     enforce: 'pre',
     transform(css, id) {
-      if (!id.endsWith('/katex/dist/katex.min.css')) return;
+      if (!id.split('?')[0].endsWith('/katex/dist/katex.min.css')) return;
       // The supported WebViews read WOFF2. Keep one copy of each font.
       return css.replace(/(url\([^)]*\.woff2\) format\("woff2"\))(?:,url\([^)]*\.(?:woff|ttf)\) format\("(?:woff|truetype)"\))+/g, '$1');
     },

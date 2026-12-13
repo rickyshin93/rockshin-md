@@ -106,19 +106,36 @@ func (h *Host) GetSettings() Settings {
 
 // SetSettings changes the preferences, for every window and the next run.
 func (h *Host) SetSettings(s Settings) error {
+	h.saveSettings.Lock()
+	defer h.saveSettings.Unlock()
 	s = s.normalize()
+	b, _ := json.MarshalIndent(s, "", "  ")
+	if err := writeFile(h.settingsFile, string(b)); err != nil {
+		return err
+	}
 	h.mu.Lock()
+	resume := !h.settings.Autosave && s.Autosave
 	h.settings = s
+	var pending []int
+	if resume {
+		for _, t := range h.wins {
+			pending = append(pending, t.ids...)
+		}
+	}
 	wins := append([]*mygo.Window(nil), h.order...)
 	h.mu.Unlock()
+	for _, id := range pending {
+		if d, ok := h.store.Get(id); ok && d.Edited && d.Path != "" {
+			h.touch(id)
+		}
+	}
 	if source := s.source(); source != mygo.Theme.Source() {
 		mygo.Theme.SetSource(source)
 	}
 	for _, win := range wins {
 		Changed.Emit(win, s)
 	}
-	b, _ := json.MarshalIndent(s, "", "  ")
-	return writeFile(h.settingsFile, string(b))
+	return nil
 }
 
 // CustomCSS returns the user's own style sheet, which pages add to theirs.
