@@ -52,3 +52,13 @@ bun run smoke                  # 真实 WKWebView 冒烟：打开复杂文档、
 ```
 
 踩过的坑见 `.claude/learnings.md`。改完跑 `check`、`test`；动了渲染/导出再跑 `build` + `smoke`。产物与日志放 `.artifacts/`。
+
+## Git 推送
+
+默认从 GitHub 拉取。每次推送分支或标签都必须同时更新 GitHub 和 Gitea，确保同名引用的哈希一致。默认使用 `origin`，显式指定 `rihua` 也要双推。
+
+- GitHub：`git@github.com:rickyshin93/rockshin-md.git`
+- Gitea（`rihua`）：`ssh://git@git.rihua.online:8443/rickyshin/rockshin-md.git`
+
+推送前用 `git remote get-url --push --all origin` 核对两个地址，用相同参数加 `--dry-run` 预演。任一端领先时先整合，禁止强推覆盖历史。
+推送后分别用 `git ls-remote --refs --heads --tags origin` 和 `git ls-remote --refs --heads --tags rihua` 核对本次引用与本地哈希。单端失败或哈希不一致时先处理再复核，未对齐不能报告完成。

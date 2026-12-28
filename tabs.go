@@ -73,12 +73,16 @@ type tabs struct {
 // Host is what the pages call: the tabs of their windows and the
 // documents in them, saved as the user goes.
 type Host struct {
-	store         *Store
-	sessionFile   string
-	settingsFile  string
-	cssFile       string
-	quitting      atomic.Bool
-	preparingQuit atomic.Bool
+	store             *Store
+	sessionFile       string
+	settingsFile      string
+	cssFile           string
+	quitting          atomic.Bool
+	preparingQuit     atomic.Bool
+	relaunchRequested atomic.Bool
+	quit              func()
+	relaunch          func()
+	updates           *updateManager
 
 	// tell orders what windows and the session file are told: each is a
 	// snapshot, and a later one must not be overtaken by an earlier.
@@ -97,6 +101,8 @@ func newHost(dataDir string) *Host {
 		store: newStore(filepath.Join(dataDir, "drafts")), sessionFile: filepath.Join(dataDir, "session.json"),
 		settingsFile: filepath.Join(dataDir, "settings.json"), cssFile: filepath.Join(dataDir, "custom.css"),
 		settings: loadSettings(filepath.Join(dataDir, "settings.json")),
+		quit:     func() { mygo.App.Quit() },
+		relaunch: func() { mygo.App.Relaunch() },
 		wins:     map[*mygo.Window]*tabs{}, timers: map[int]*time.Timer{},
 	}
 }
@@ -536,6 +542,39 @@ func (h *Host) drop(win *mygo.Window, keepDrafts bool) {
 	}
 }
 
+// parentWindow anchors update alerts to an existing document window.
+func (h *Host) parentWindow() *mygo.Window {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, win := range h.order {
+		if win != nil && !win.IsDestroyed() {
+			return win
+		}
+	}
+	return nil
+}
+
+// requestRelaunch remembers the update relaunch while the asynchronous
+// quit preparation runs. MyGo clears its own relaunch request when this
+// first quit is prevented.
+func (h *Host) requestRelaunch() {
+	h.relaunchRequested.Store(true)
+	h.relaunch()
+}
+
+func (h *Host) cancelRelaunch() {
+	h.relaunchRequested.Store(false)
+}
+
+func (h *Host) finishQuit() {
+	h.quitting.Store(true)
+	if h.relaunchRequested.Load() {
+		h.relaunch()
+		return
+	}
+	h.quit()
+}
+
 func (h *Host) forget(id int, keepDraft bool) {
 	h.mu.Lock()
 	if t := h.timers[id]; t != nil {
@@ -584,22 +623,24 @@ func (h *Host) beforeQuit(e *mygo.QuitEvent) {
 		defer h.preparingQuit.Store(false)
 		for _, win := range wins {
 			if err := pushWindow(win); err != nil {
+				h.cancelRelaunch()
 				mygo.Dialog.Error(locales.SaveFailed(win.Title()), err.Error())
 				return
 			}
 			for _, doc := range h.state(win).Tabs {
 				if !h.settle(win, doc.ID, true) {
+					h.cancelRelaunch()
 					h.show(win, doc)
 					return
 				}
 			}
 		}
 		if err := h.persist(); err != nil {
+			h.cancelRelaunch()
 			mygo.Dialog.Error(locales.SaveFailed(filepath.Base(h.sessionFile)), err.Error())
 			return
 		}
-		h.quitting.Store(true)
-		mygo.App.Quit()
+		h.finishQuit()
 	}()
 }
 

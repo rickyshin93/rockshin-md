@@ -1,22 +1,16 @@
 package main
 
 import (
-	_ "embed"
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"sync"
 
 	"github.com/egoist/mygo"
 	_ "github.com/egoist/mygo/locales/zh-Hans"
-	"github.com/egoist/mygo/plugins/updater"
 	"github.com/rickyshin93/rockshin-md/locales"
 )
-
-// The updater uses the website's small PNG. The system icon is set in mygo.config.ts.
-//
-//go:embed website/assets/icon.png
-var updateIcon []byte
 
 func configure() *Host {
 	dataDir, err := mygo.App.Path(mygo.PathUserData)
@@ -24,6 +18,7 @@ func configure() *Host {
 		log.Fatal(err)
 	}
 	host := newHost(dataDir)
+	host.updates = newUpdateManager(filepath.Join(dataDir, "updater.json"), host.parentWindow, host.requestRelaunch)
 	mygo.Bind(host)
 	mygo.Protocol.HandleFunc("img", serveImage)
 	// Install only our localized menu once MyGo has resolved the app's language.
@@ -51,6 +46,7 @@ func configure() *Host {
 		}()
 	})
 	mygo.App.WhenReady(func() {
+		host.updates.start()
 		windows := read()
 		var paths []string
 		if len(windows) <= 1 {
@@ -119,7 +115,7 @@ func setMenu(host *Host) {
 	mygo.App.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 		{Label: mygo.App.Name(), Submenu: []*mygo.MenuItem{
 			{Role: mygo.RoleAbout},
-			{Label: locales.CheckUpdates(), Click: func(*mygo.MenuItem, *mygo.Window) { updater.CheckForUpdates() }},
+			{Label: locales.CheckUpdates(), Click: func(*mygo.MenuItem, *mygo.Window) { host.updates.begin(true) }},
 			mygo.Separator(),
 			item(locales.SettingsMenu(), "CmdOrCtrl+,", "settings"),
 			mygo.Separator(),
@@ -200,7 +196,6 @@ func setMenu(host *Host) {
 }
 
 func main() {
-	mygo.Use(updater.New(updater.Options{Icon: updateIcon}))
 	configure()
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

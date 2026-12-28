@@ -76,6 +76,38 @@ func TestQuitWithNoWindowsPreservesLastClosedSession(t *testing.T) {
 	}
 }
 
+func TestFinishQuitRestoresUpdateRelaunch(t *testing.T) {
+	h := newHost(t.TempDir())
+	quits, relaunches := 0, 0
+	h.quit = func() { quits++ }
+	h.relaunch = func() { relaunches++ }
+
+	h.requestRelaunch()
+	h.finishQuit()
+
+	if quits != 0 || relaunches != 2 {
+		t.Fatalf("quit %d, relaunch %d; want only repeated relaunch", quits, relaunches)
+	}
+	if !h.quitting.Load() {
+		t.Fatal("prepared quit was not marked")
+	}
+}
+
+func TestCancelRelaunchDropsUpdateRelaunch(t *testing.T) {
+	h := newHost(t.TempDir())
+	quits, relaunches := 0, 0
+	h.quit = func() { quits++ }
+	h.relaunch = func() { relaunches++ }
+
+	h.requestRelaunch()
+	h.cancelRelaunch()
+	h.finishQuit()
+
+	if quits != 1 || relaunches != 1 {
+		t.Fatalf("quit %d, relaunch %d; want ordinary quit after cancellation", quits, relaunches)
+	}
+}
+
 func TestRestoreSkipsDuplicateFilesWithinAndAcrossWindows(t *testing.T) {
 	dir := t.TempDir()
 	h := newHost(dir)

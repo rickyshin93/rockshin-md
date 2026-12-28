@@ -10,5 +10,6 @@
 | 查找替换与快速打开 | `.cm-search`、`#palette` | `src/find.ts`、`src/palette.ts` |
 | 偏好设置 | 应用菜单「设置」 | `src/prefs.ts`、`src/settings.ts`、`settings.go` |
 | 打印与导出 | 菜单「文件」 | `src/export.ts`、`host.go`、`files.go` |
+| 检查更新并重启 | 应用菜单「检查更新」 | `main.go`、`update_manager.go`、`update_text.go` |
 
 日常后台验证用 `bun run check` 和 `bun run test`。发版前运行 `bun run build` 和 `bun run smoke`，后者会打开原生窗口。
