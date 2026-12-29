@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.9
+
+- Rockshin MD has a new black and blue app icon.
+- Update prompts now use native dialogs. When an update is installed, you can choose when to restart. If a document is still saving, the app waits for the save to finish before restarting.
+
 ## 0.0.8
 
 - Right-click the document to apply formatting, insert Markdown examples, edit links, or open the document source. Right-click an image, table, or diagram to edit its source in place.
